@@ -223,6 +223,9 @@ function normalizeDay(day, index) {
                     cost: Math.max(0, Math.round(Number(s?.cost) || 0)),
                     category: normalizeCategory(s?.category),
                   };
+                  if (sub.category === 'custom' && typeof s?.customCategory === 'string' && s.customCategory.trim()) {
+                    sub.customCategory = s.customCategory.trim().slice(0, 20);
+                  }
                   if (
                     typeof s?.originalCurrency === 'string' &&
                     s.originalCurrency.trim() &&

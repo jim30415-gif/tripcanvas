@@ -863,18 +863,40 @@ test('公車路線顯示優先以號碼為主，無號碼時才退回名稱（Go
   assert.equal(navBus.segments[1].displayLine, '金沢ふらっとバス 此花ルート');
 });
 
-test('新增支出分類（住宿）與 11 款內建預設圖示（含機場／車站／民宿）驗證', async () => {
+test('內建 18 款預設插畫（含湖景／雪景／潛水／百貨公司／商店／洗衣店／觀景台）與支出分類（住宿／紀念品／自訂）驗證', async () => {
   const { EXPENSE_CATEGORIES } = await import('../src/config/constants.js');
   const { PRESET_ARTWORKS } = await import('../src/config/presets.js');
-  const { calcExpenseBreakdown } = await import('../src/state/selectors.js');
+  const { calcExpenseBreakdown, collectCustomExpenseCategoryNames } = await import('../src/state/selectors.js');
+  const { normalizeState } = await import('../src/state/store.js');
+  const { calcDaysSummaryStats } = await import('../src/services/a4PosterExporter.js');
 
   assert.ok(EXPENSE_CATEGORIES.some((c) => c.id === 'lodging' && c.label === '住宿'));
-  assert.equal(Object.keys(PRESET_ARTWORKS).length, 11);
+  assert.ok(EXPENSE_CATEGORIES.some((c) => c.id === 'souvenir' && c.label === '紀念品'));
+  assert.ok(EXPENSE_CATEGORIES.some((c) => c.id === 'custom' && c.label === '自訂'));
+
+  assert.equal(Object.keys(PRESET_ARTWORKS).length, 18);
   assert.equal(PRESET_ARTWORKS.airport?.name, '機場');
   assert.equal(PRESET_ARTWORKS.station?.name, '車站');
   assert.equal(PRESET_ARTWORKS.homestay?.name, '民宿');
+  assert.equal(PRESET_ARTWORKS.lake?.name, '湖景');
+  assert.equal(PRESET_ARTWORKS.snow?.name, '雪景');
+  assert.equal(PRESET_ARTWORKS.diving?.name, '潛水');
+  assert.equal(PRESET_ARTWORKS.mall?.name, '百貨公司');
+  assert.equal(PRESET_ARTWORKS.shop?.name, '商店');
+  assert.equal(PRESET_ARTWORKS.laundry?.name, '洗衣店');
+  assert.equal(PRESET_ARTWORKS.observatory?.name, '觀景台');
 
-  const bd = calcExpenseBreakdown({
+  // 確認所有插畫內部的 <linearGradient id="..."> 皆不重複
+  const gradIds = new Set();
+  for (const [key, art] of Object.entries(PRESET_ARTWORKS)) {
+    assert.ok(art.svg.includes('viewBox="0 0 120 120"'), `${key} missing viewBox`);
+    for (const m of art.svg.matchAll(/linearGradient id="([^"]+)"/g)) {
+      assert.equal(gradIds.has(m[1]), false, `duplicate gradient id ${m[1]} in ${key}`);
+      gradIds.add(m[1]);
+    }
+  }
+
+  const rawState = {
     activeDayId: 'd1',
     days: [
       {
@@ -885,20 +907,56 @@ test('新增支出分類（住宿）與 11 款內建預設圖示（含機場／�
         pins: [
           {
             id: 'p1',
+            name: '洞爺湖觀景台',
+            lat: 42.6,
+            lng: 140.8,
+            image: { type: 'preset', value: 'observatory' },
             subSpots: [
               { id: 's1', name: '溫泉民宿一晚', cost: 3600, category: 'lodging' },
               { id: 's2', name: '晚餐', cost: 400, category: 'food' },
+              { id: 's3', name: '限定明信片與磁鐵', cost: 500, category: 'souvenir' },
+              { id: 's4', name: '觀景台門票', cost: 300, category: 'custom', customCategory: '  門票  ' },
+              { id: 's5', name: '纜車門票', cost: 200, category: 'custom', customCategory: '門票' },
+              { id: 's6', name: '旅平險', cost: 1000, category: 'custom', customCategory: '' },
             ],
             transportToNext: null,
           },
         ],
       },
     ],
-  });
-  assert.equal(bd.grandTotal, 4000);
+  };
+
+  // normalizeState 應保留新插畫與修剪後的 customCategory
+  const normalized = normalizeState(rawState);
+  assert.deepEqual(normalized.days[0].pins[0].image, { type: 'preset', value: 'observatory' });
+  assert.equal(normalized.days[0].pins[0].subSpots[2].category, 'souvenir');
+  assert.equal(normalized.days[0].pins[0].subSpots[3].customCategory, '門票');
+  assert.equal(normalized.days[0].pins[0].subSpots[5].customCategory, undefined);
+
+  assert.deepEqual(collectCustomExpenseCategoryNames(normalized), ['門票']);
+
+  const bd = calcExpenseBreakdown(normalized);
+  assert.equal(bd.grandTotal, 6000);
   const lodgingCat = bd.categories.find((c) => c.id === 'lodging');
+  const souvenirCat = bd.categories.find((c) => c.id === 'souvenir');
+  const ticketCustomCat = bd.categories.find((c) => c.id === 'custom:門票');
+  const defaultCustomCat = bd.categories.find((c) => c.id === 'custom');
   assert.equal(lodgingCat.amount, 3600);
-  assert.equal(lodgingCat.pct, 90);
+  assert.equal(lodgingCat.pct, 60);
+  assert.equal(souvenirCat.amount, 500);
+  assert.equal(ticketCustomCat.label, '門票');
+  assert.equal(ticketCustomCat.amount, 500);
+  assert.equal(defaultCustomCat.label, '自訂');
+  assert.equal(defaultCustomCat.amount, 1000);
+
+  // A4 匯出統計亦同步納入紀念品與各別自訂分類
+  const a4Stats = calcDaysSummaryStats(normalized.days);
+  assert.equal(a4Stats.totalCost, 6000);
+  assert.equal(a4Stats.catTotals.souvenir, 500);
+  assert.equal(a4Stats.catTotals.custom, 1500);
+  assert.ok(a4Stats.categoryEntries.some((e) => e.id === 'souvenir' && e.val === 500));
+  assert.ok(a4Stats.categoryEntries.some((e) => e.label === '門票' && e.val === 500));
+  assert.ok(a4Stats.categoryEntries.some((e) => e.label === '自訂' && e.val === 1000));
 });
 
 test('單景點 Google Maps 跳轉連結與「標點優先、次順位路名」命名邏輯', async () => {

@@ -1,4 +1,4 @@
-import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_MAP, TRANSPORT_MODES } from '../config/constants.js';
+import { CUSTOM_EXPENSE_COLORS, EXPENSE_CATEGORIES, EXPENSE_CATEGORY_MAP, TRANSPORT_MODES } from '../config/constants.js';
 import { decodePolyline } from './polyline.js';
 import { generateCurvedPath } from '../utils/geo.js';
 import {
@@ -135,6 +135,7 @@ export function calcDaysSummaryStats(daysList) {
   EXPENSE_CATEGORIES.forEach((c) => {
     catTotals[c.id] = 0;
   });
+  const customTotals = new Map();
 
   let pinCount = 0;
   let totalKm = 0;
@@ -146,8 +147,15 @@ export function calcDaysSummaryStats(daysList) {
     pins.forEach((pin, idx) => {
       for (const s of pin.subSpots || []) {
         const cost = Math.max(0, Math.round(Number(s.cost) || 0));
-        const cat = EXPENSE_CATEGORY_MAP[s.category] ? s.category : 'other';
-        catTotals[cat] += cost;
+        if (s.category === 'custom') {
+          const customLabel = typeof s.customCategory === 'string' ? s.customCategory.trim().slice(0, 20) : '';
+          const customKey = customLabel || '__default__';
+          customTotals.set(customKey, (customTotals.get(customKey) || 0) + cost);
+          catTotals.custom += cost;
+        } else {
+          const cat = EXPENSE_CATEGORY_MAP[s.category] ? s.category : 'other';
+          catTotals[cat] += cost;
+        }
       }
       if (idx < pins.length - 1 && pin.transportToNext) {
         const t = pin.transportToNext;
@@ -159,6 +167,25 @@ export function calcDaysSummaryStats(daysList) {
     });
   }
 
+  const fixedEntries = EXPENSE_CATEGORIES.filter((c) => c.id !== 'custom')
+    .map((c) => ({ ...c, val: catTotals[c.id] || 0 }))
+    .filter((c) => c.val > 0);
+  const customEntries = Array.from(customTotals.entries())
+    .map(([key, val], idx) => ({
+      id: key === '__default__' ? 'custom' : `custom:${key}`,
+      label: key === '__default__' ? '自訂' : key,
+      emoji: '🏷️',
+      color: CUSTOM_EXPENSE_COLORS[idx % CUSTOM_EXPENSE_COLORS.length],
+      val,
+    }))
+    .filter((c) => c.val > 0);
+
+  const otherIdx = fixedEntries.findIndex((c) => c.id === 'other');
+  const categoryEntries =
+    otherIdx >= 0
+      ? [...fixedEntries.slice(0, otherIdx), ...customEntries, ...fixedEntries.slice(otherIdx)]
+      : [...fixedEntries, ...customEntries];
+
   const totalCost = Object.values(catTotals).reduce((a, b) => a + b, 0);
   return {
     pinCount,
@@ -166,6 +193,7 @@ export function calcDaysSummaryStats(daysList) {
     totalDurationMin,
     totalCost,
     catTotals,
+    categoryEntries,
   };
 }
 
@@ -949,10 +977,13 @@ function drawBudgetAndFooter(ctx, stats, { includeBudget = true } = {}) {
     ctx.fillStyle = '#EFE6DA';
     ctx.fill();
 
-    const entries = EXPENSE_CATEGORIES.map((c) => ({
-      ...c,
-      val: stats.catTotals[c.id] || 0,
-    })).filter((c) => c.val > 0);
+    const entries =
+      Array.isArray(stats.categoryEntries) && stats.categoryEntries.length > 0
+        ? stats.categoryEntries
+        : EXPENSE_CATEGORIES.map((c) => ({
+            ...c,
+            val: stats.catTotals[c.id] || 0,
+          })).filter((c) => c.val > 0);
 
     ctx.save();
     roundRectPath(ctx, barX, barY, barW, barH, 8);
@@ -1125,8 +1156,12 @@ function drawDayPinColumn(ctx, { day, pins, startNum, x, y, width, maxY, density
       let renderedCount = 0;
       for (const sub of subs) {
         const emoji = EXPENSE_CATEGORY_MAP[sub.category]?.emoji || '•';
+        const customTag =
+          sub.category === 'custom' && typeof sub.customCategory === 'string' && sub.customCategory.trim()
+            ? `[${sub.customCategory.trim().slice(0, 8)}] `
+            : '';
         const costPart = Number(sub.cost) > 0 ? ` ${formatTWD(sub.cost)}` : '';
-        const text = `${emoji} ${String(sub.name || '').slice(0, isTwoCol ? 10 : 16)}${costPart}`;
+        const text = `${emoji} ${customTag}${String(sub.name || '').slice(0, isTwoCol ? 10 : 16)}${costPart}`;
         const tw = ctx.measureText(text).width + 18;
         if (sx + tw > cardX + cardW - padX - 46 && renderedCount > 0) {
           const rest = `+${subs.length - renderedCount}`;

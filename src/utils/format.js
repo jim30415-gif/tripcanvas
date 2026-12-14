@@ -127,7 +127,7 @@ const DATA_IMAGE_RE = /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+
 export const FALLBACK_BROKEN_IMAGE_URI =
   "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' fill='%23EFE6DA'/%3E%3Cpath d='M28 84l22-24 16 18 14-14 14 20H28z' fill='%23C7B299'/%3E%3Ccircle cx='44' cy='44' r='9' fill='%23C7B299'/%3E%3C/svg%3E";
 
-// 預先將 11 款內建 SVG 編碼為獨立 data URI，徹底隔離 <linearGradient> ID，避免手機版隱藏面板導致漸層填色失效
+// 預先將 18 款內建 SVG 編碼為獨立 data URI，徹底隔離 <linearGradient> ID，避免手機版隱藏面板導致漸層填色失效
 const PRESET_DATA_URI_CACHE = Object.create(null);
 
 function getPresetDataUri(key) {

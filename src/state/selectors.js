@@ -3,6 +3,7 @@ import {
   TRANSIT_TYPES,
   EXPENSE_CATEGORIES,
   EXPENSE_CATEGORY_MAP,
+  CUSTOM_EXPENSE_COLORS,
 } from '../config/constants.js';
 import { formatDurationZh } from '../utils/format.js';
 
@@ -33,13 +34,37 @@ export function calcTripPinCount(tripData) {
 }
 
 /**
- * 計算整趟旅程的總支出、顯示中圖層小計、各分類開銷比例（交通／食物／住宿／購物／其他）與各天數開銷比例
+ * 收集目前旅遊計畫中所有已使用過的自訂支出分類名稱（供快速自動完成重複選用）
+ */
+export function collectCustomExpenseCategoryNames(state, extraSubSpots = []) {
+  const seen = new Set();
+  const addFromSpot = (s) => {
+    if (s?.category === 'custom' && typeof s.customCategory === 'string') {
+      const clean = s.customCategory.trim().slice(0, 20);
+      if (clean) seen.add(clean);
+    }
+  };
+  for (const day of state?.days || []) {
+    for (const pin of day?.pins || []) {
+      for (const s of pin?.subSpots || []) addFromSpot(s);
+    }
+  }
+  for (const s of extraSubSpots || []) addFromSpot(s);
+  return Array.from(seen);
+}
+
+/**
+ * 計算整趟旅程的總支出、顯示中圖層小計、各分類開銷比例（交通／食物／住宿／購物／紀念品／自訂／其他）與各天數開銷比例
  */
 export function calcExpenseBreakdown(state) {
+  const fixedCategories = EXPENSE_CATEGORIES.filter((c) => c.id !== 'custom');
   const catTotals = {};
-  EXPENSE_CATEGORIES.forEach((c) => {
+  fixedCategories.forEach((c) => {
     catTotals[c.id] = 0;
   });
+
+  // 依自訂分類名稱獨立統計（未填名稱則歸入預設「自訂」）
+  const customTotals = new Map();
 
   let grandTotal = 0;
   let visibleTotal = 0;
@@ -52,8 +77,14 @@ export function calcExpenseBreakdown(state) {
     pins.forEach((pin, idx) => {
       (pin.subSpots || []).forEach((s) => {
         const cost = Math.max(0, Math.round(Number(s.cost) || 0));
-        const cat = EXPENSE_CATEGORY_MAP[s.category] ? s.category : 'other';
-        catTotals[cat] += cost;
+        if (s.category === 'custom') {
+          const customLabel = typeof s.customCategory === 'string' ? s.customCategory.trim().slice(0, 20) : '';
+          const customKey = customLabel || '__default__';
+          customTotals.set(customKey, (customTotals.get(customKey) || 0) + cost);
+        } else {
+          const cat = EXPENSE_CATEGORY_MAP[s.category] ? s.category : 'other';
+          catTotals[cat] += cost;
+        }
         daySum += cost;
         totalItemCount++;
       });
@@ -81,15 +112,33 @@ export function calcExpenseBreakdown(state) {
     };
   });
 
-  const categories = EXPENSE_CATEGORIES.map((c) => {
-    const amount = catTotals[c.id] || 0;
-    const pct = grandTotal > 0 ? Math.round((amount / grandTotal) * 1000) / 10 : 0;
-    return {
-      ...c,
-      amount,
-      pct,
-    };
+  const makeEntry = (meta, amount) => ({
+    ...meta,
+    amount,
+    pct: grandTotal > 0 ? Math.round((amount / grandTotal) * 1000) / 10 : 0,
   });
+
+  const customEntries = Array.from(customTotals.entries()).map(([key, amount], idx) => {
+    const isDefaultCustom = key === '__default__';
+    return makeEntry(
+      {
+        id: isDefaultCustom ? 'custom' : `custom:${key}`,
+        label: isDefaultCustom ? '自訂' : key,
+        emoji: '🏷️',
+        color: CUSTOM_EXPENSE_COLORS[idx % CUSTOM_EXPENSE_COLORS.length],
+        isCustom: true,
+      },
+      amount
+    );
+  });
+
+  const categories = [];
+  for (const c of fixedCategories) {
+    if (c.id === 'other') {
+      categories.push(...customEntries);
+    }
+    categories.push(makeEntry(c, catTotals[c.id] || 0));
+  }
 
   const days = dayItems.map((d) => ({
     ...d,

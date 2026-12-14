@@ -2,13 +2,24 @@ export const STORAGE_KEY = 'tripcanvas_travel_planner_owl_v4';
 export const WORKSPACE_STORAGE_KEY = 'tripcanvas_workspace_owl_v5';
 export const ROUTE_CACHE_STORAGE_KEY = 'tripcanvas_route_cache_v2';
 
-/* 支出分類定義（交通、食物、住宿、購物、其他） */
+/* 支出分類定義（交通、食物、住宿、購物、紀念品、其他、自訂） */
 export const EXPENSE_CATEGORIES = [
   { id: 'transport', label: '交通', emoji: '🚆', color: '#5B758A' },
   { id: 'food', label: '食物', emoji: '🍜', color: '#C48F3B' },
   { id: 'lodging', label: '住宿', emoji: '🏨', color: '#7D6483' },
   { id: 'shopping', label: '購物', emoji: '🛍️', color: '#A65D57' },
+  { id: 'souvenir', label: '紀念品', emoji: '🎁', color: '#5D8065' },
   { id: 'other', label: '其他', emoji: '✨', color: '#8C6A5D' },
+  { id: 'custom', label: '自訂', emoji: '🏷️', color: '#4F8A8B' },
+];
+
+export const CUSTOM_EXPENSE_COLORS = [
+  '#4F8A8B',
+  '#C77B58',
+  '#6E7F58',
+  '#8B6F99',
+  '#5F7FA6',
+  '#B86B77',
 ];
 
 export const EXPENSE_CATEGORY_MAP = Object.fromEntries(

@@ -1,6 +1,7 @@
 import { EXPENSE_CATEGORIES } from '../config/constants.js';
 import { PRESET_ARTWORKS } from '../config/presets.js';
 import { getState, saveState } from '../state/store.js';
+import { collectCustomExpenseCategoryNames } from '../state/selectors.js';
 import {
   buildCurrencyOptionsHTML,
   convertToTwdSync,
@@ -29,6 +30,25 @@ function buildCategoryOptionsHTML(selectedId = 'other') {
   return EXPENSE_CATEGORIES.map(
     (c) => `<option value="${c.id}" ${selectedId === c.id ? 'selected' : ''}>${c.emoji} ${c.label}</option>`
   ).join('');
+}
+
+function renderCustomCategorySuggestions() {
+  const datalist = document.getElementById('custom-expense-category-suggestions');
+  if (!datalist) return;
+  const names = collectCustomExpenseCategoryNames(getState(), editingPinContext?.draftSubSpots || []);
+  datalist.innerHTML = names.map((name) => `<option value="${escapeHTML(name)}"></option>`).join('');
+}
+
+function syncNewSubSpotCustomCategoryField({ focusOnShow = false } = {}) {
+  const catSel = document.getElementById('select-new-subspot-category');
+  const wrap = document.getElementById('wrap-new-subspot-custom-category');
+  const inp = document.getElementById('input-new-subspot-custom-category');
+  if (!catSel || !wrap || !inp) return;
+  const isCustom = catSel.value === 'custom';
+  wrap.classList.toggle('hidden', !isCustom);
+  if (isCustom && focusOnShow) {
+    inp.focus();
+  }
 }
 
 function renderNewSubSpotFxPreview() {
@@ -110,6 +130,7 @@ function renderDetailSubSpots() {
   const spots = editingPinContext?.draftSubSpots || [];
 
   updateSubSpotsSubtotalDisplay();
+  renderCustomCategorySuggestions();
 
   if (spots.length === 0) {
     listEl.innerHTML = `<div class="text-sm text-owl-muted text-center py-3 bg-owl-card rounded-xl border border-dashed border-owl-border">尚未新增小景點或支出項目</div>`;
@@ -128,6 +149,8 @@ function renderDetailSubSpots() {
           : Number(spot.cost) || 0;
       const showFxBadge = activeCurrency !== 'TWD' && displayAmount > 0;
       const fxText = showFxBadge ? `≈ ${formatTWD(Number(spot.cost) || 0)}` : '';
+      const isCustomCat = spot.category === 'custom';
+      const customCatVal = typeof spot.customCategory === 'string' ? spot.customCategory : '';
 
       return `
       <div class="subspot-row bg-owl-card border border-owl-cardBorder rounded-xl p-2.5 space-y-1.5" data-row-idx="${i}">
@@ -146,6 +169,14 @@ function renderDetailSubSpots() {
             <i data-lucide="x" class="w-4 h-4"></i>
           </button>
         </div>
+        ${
+          isCustomCat
+            ? `<div class="flex items-center gap-2 pl-0.5">
+                <span class="text-xs font-bold text-owl-subtext shrink-0">🏷️ 分類名稱</span>
+                <input type="text" maxlength="20" list="custom-expense-category-suggestions" data-sub-idx="${i}" data-field="customCategory" aria-label="自訂支出分類名稱" placeholder="例：門票、保險、網卡（留空顯示「自訂」）" value="${escapeHTML(customCatVal)}" class="subspot-input flex-1 min-w-0 bg-white dark:bg-owl-canvas px-2.5 py-1 rounded-lg border border-owl-accentBorder/80 text-xs font-semibold text-owl-text placeholder-owl-muted focus:outline-none focus:ring-2 focus:ring-owl-primary/30" />
+              </div>`
+            : ''
+        }
         <div data-fx-badge-idx="${i}" class="${showFxBadge ? '' : 'hidden '}text-right text-xs font-bold text-[#4F6F57] dark:text-[#9FD0AB] tabular-nums-strict pr-9">
           💱 自動換算新台幣：<span class="fx-twd-val">${escapeHTML(fxText)}</span>
         </div>
@@ -193,13 +224,33 @@ function renderDetailSubSpots() {
       if (!editingPinContext) return;
       const i = Number(inp.dataset.subIdx);
       const field = inp.dataset.field;
-      if (!editingPinContext.draftSubSpots[i]) return;
+      const spot = editingPinContext.draftSubSpots[i];
+      if (!spot) return;
       if (field === 'amount' || field === 'currency') {
         recomputeRowFx(i);
       } else if (field === 'category') {
-        editingPinContext.draftSubSpots[i].category = inp.value || 'other';
+        const prevCat = spot.category;
+        const nextCat = inp.value || 'other';
+        spot.category = nextCat;
+        if (nextCat !== 'custom') {
+          delete spot.customCategory;
+        }
+        if (prevCat === 'custom' || nextCat === 'custom') {
+          renderDetailSubSpots();
+          if (nextCat === 'custom') {
+            listEl.querySelector(`input[data-sub-idx="${i}"][data-field="customCategory"]`)?.focus();
+          }
+        }
+      } else if (field === 'customCategory') {
+        const clean = inp.value.slice(0, 20);
+        if (clean.trim()) {
+          spot.customCategory = clean;
+        } else {
+          delete spot.customCategory;
+        }
+        renderCustomCategorySuggestions();
       } else {
-        editingPinContext.draftSubSpots[i].name = inp.value;
+        spot.name = inp.value;
       }
     });
   });
@@ -219,10 +270,13 @@ function addSubSpotFromInput() {
   const costInp = document.getElementById('input-new-subspot-cost');
   const currencySel = document.getElementById('select-new-subspot-currency');
   const catSel = document.getElementById('select-new-subspot-category');
+  const customCatInp = document.getElementById('input-new-subspot-custom-category');
   const name = nameInp.value.trim();
   const rawCost = Math.max(0, Number(costInp.value) || 0);
   const currency = currencySel?.value || 'TWD';
   const category = catSel?.value || 'other';
+  const customCategory =
+    category === 'custom' && customCatInp ? customCatInp.value.trim().slice(0, 20) : '';
 
   if (!name) {
     showToast('請輸入小景點或支出項目名稱', 'error');
@@ -237,6 +291,9 @@ function addSubSpotFromInput() {
     cost: conv.amountTwd,
     category,
   };
+  if (customCategory) {
+    entry.customCategory = customCategory;
+  }
   if (currency !== 'TWD' && rawCost > 0) {
     entry.originalAmount = rawCost;
     entry.originalCurrency = currency;
@@ -394,6 +451,11 @@ export function openPinDetailModal(dayId, pinId) {
   }
   document.getElementById('input-new-subspot-name').value = '';
   document.getElementById('input-new-subspot-cost').value = '';
+  const newCatSel = document.getElementById('select-new-subspot-category');
+  if (newCatSel) newCatSel.value = 'other';
+  const customCatInp = document.getElementById('input-new-subspot-custom-category');
+  if (customCatInp) customCatInp.value = '';
+  syncNewSubSpotCustomCategoryField();
   const currencySel = document.getElementById('select-new-subspot-currency');
   if (currencySel) {
     currencySel.value = isJapanCoord(pin) ? 'JPY' : 'TWD';
@@ -438,7 +500,17 @@ function savePinDetail() {
   }
   pin.notes = document.getElementById('detail-pin-notes').value.trim();
   pin.image = sanitizePinImage(ctx.draftImage);
-  pin.subSpots = ctx.draftSubSpots.filter((s) => s.name.trim() !== '');
+  pin.subSpots = ctx.draftSubSpots
+    .filter((s) => s.name.trim() !== '')
+    .map((s) => {
+      const cleaned = { ...s, name: s.name.trim() };
+      if (cleaned.category === 'custom' && typeof cleaned.customCategory === 'string' && cleaned.customCategory.trim()) {
+        cleaned.customCategory = cleaned.customCategory.trim().slice(0, 20);
+      } else {
+        delete cleaned.customCategory;
+      }
+      return cleaned;
+    });
 
   if (ctx.pickedCandidatePlaceId !== null) {
     if (ctx.pickedCandidatePlaceId) {
@@ -526,6 +598,9 @@ export function bindPinModalEvents({ onStateChanged, onDeletePin }) {
   });
 
   document.getElementById('btn-add-subspot').addEventListener('click', addSubSpotFromInput);
+  document.getElementById('select-new-subspot-category')?.addEventListener('change', () => {
+    syncNewSubSpotCustomCategoryField({ focusOnShow: true });
+  });
   document.getElementById('input-new-subspot-cost').addEventListener('input', renderNewSubSpotFxPreview);
   document.getElementById('select-new-subspot-currency')?.addEventListener('change', renderNewSubSpotFxPreview);
   const submitOnEnter = (e) => {
@@ -535,6 +610,7 @@ export function bindPinModalEvents({ onStateChanged, onDeletePin }) {
     }
   };
   document.getElementById('input-new-subspot-name')?.addEventListener('keydown', submitOnEnter);
+  document.getElementById('input-new-subspot-custom-category')?.addEventListener('keydown', submitOnEnter);
   document.getElementById('input-new-subspot-cost').addEventListener('keydown', submitOnEnter);
 
   document.getElementById('btn-locate-pin').addEventListener('click', () => {
