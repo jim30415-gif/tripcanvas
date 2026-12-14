@@ -30,7 +30,18 @@ function readBlobAsDataUrl(blob) {
   });
 }
 
-export async function compressScreenshotBlob(fileOrBlob, { maxDim = 1600, quality = 0.9 } = {}) {
+export const MAX_SCREENSHOT_IMAGES = 4;
+
+export async function compressScreenshotBlob(
+  fileOrBlob,
+  {
+    maxDim = 1600,
+    quality = 0.9,
+    allowLosslessPngBytes = 600_000,
+    maxBase64Chars = 1_650_000,
+    hardBase64Chars = 1_850_000,
+  } = {}
+) {
   if (!fileOrBlob || !(fileOrBlob instanceof Blob)) {
     throw new Error('INVALID_FILE');
   }
@@ -44,15 +55,15 @@ export async function compressScreenshotBlob(fileOrBlob, { maxDim = 1600, qualit
   const srcH = img.naturalHeight || img.height;
   if (!srcW || !srcH) throw new Error('EMPTY_IMAGE');
 
-  // 原本就是清晰且小於 600 KB、尺寸未超標的 PNG / WebP 截圖直接無損保留，避免 JPEG 壓縮模糊日文／漢字小字
+  // 原本就是清晰且小於上限的 PNG / WebP 截圖直接無損保留，避免 JPEG 壓縮模糊日文／漢字小字
   if (
     (mime === 'image/png' || mime === 'image/webp') &&
     Math.max(srcW, srcH) <= maxDim &&
     fileOrBlob.size > 0 &&
-    fileOrBlob.size <= 600_000
+    fileOrBlob.size <= allowLosslessPngBytes
   ) {
     const rawDataUrl = await readBlobAsDataUrl(fileOrBlob);
-    if (rawDataUrl.startsWith('data:image/') && rawDataUrl.length <= 1_650_000) {
+    if (rawDataUrl.startsWith('data:image/') && rawDataUrl.length <= maxBase64Chars) {
       return rawDataUrl;
     }
   }
@@ -74,25 +85,91 @@ export async function compressScreenshotBlob(fileOrBlob, { maxDim = 1600, qualit
   };
 
   let dataUrl = encodeWith(maxDim, quality);
-  // 若解碼大小接近 1.5 MB 上限，自動二次壓縮確保順暢上傳
-  if (dataUrl.length > 1_650_000) {
-    dataUrl = encodeWith(1280, 0.8);
+  if (dataUrl.length > maxBase64Chars) {
+    dataUrl = encodeWith(Math.min(maxDim, 1280), Math.min(quality, 0.8));
   }
-  if (dataUrl.length > 1_850_000) {
+  if (dataUrl.length > hardBase64Chars) {
     dataUrl = encodeWith(960, 0.72);
   }
   return dataUrl;
 }
 
-export function extractImageFromClipboardEvent(e) {
-  const items = e?.clipboardData?.items;
-  if (!items) return null;
-  for (const item of items) {
-    if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
-      return item.getAsFile();
+/**
+ * 依張數動態分配單張畫質與壓縮上限，確保 1~4 張截圖清晰可讀且總請求安全低於 Vercel 4.5 MB 上限
+ */
+export async function compressScreenshotBlobs(blobs) {
+  const list = Array.isArray(blobs) ? blobs.slice(0, MAX_SCREENSHOT_IMAGES) : [];
+  if (list.length === 0) throw new Error('EMPTY_LIST');
+
+  const count = list.length;
+  const preset =
+    count === 1
+      ? {
+          maxDim: 1600,
+          quality: 0.9,
+          allowLosslessPngBytes: 600_000,
+          maxBase64Chars: 1_650_000,
+          hardBase64Chars: 1_850_000,
+        }
+      : count === 2
+        ? {
+            maxDim: 1440,
+            quality: 0.86,
+            allowLosslessPngBytes: 420_000,
+            maxBase64Chars: 1_150_000,
+            hardBase64Chars: 1_400_000,
+          }
+        : {
+            maxDim: 1280,
+            quality: 0.82,
+            allowLosslessPngBytes: 260_000,
+            maxBase64Chars: 800_000,
+            hardBase64Chars: 920_000,
+          };
+
+  const results = [];
+  for (const blob of list) {
+    results.push(await compressScreenshotBlob(blob, preset));
+  }
+
+  // 最後保險：若多張合計仍接近 3.6M Base64 字元，自動針對最佔空間的圖再壓一級
+  const MAX_TOTAL_CHARS = 3_600_000;
+  let totalChars = results.reduce((sum, s) => sum + s.length, 0);
+  if (totalChars > MAX_TOTAL_CHARS && count > 1) {
+    const perImgCap = Math.floor(MAX_TOTAL_CHARS / count);
+    for (let i = 0; i < list.length && totalChars > MAX_TOTAL_CHARS; i++) {
+      if (results[i].length > perImgCap) {
+        const tighter = await compressScreenshotBlob(list[i], {
+          maxDim: 1080,
+          quality: 0.72,
+          allowLosslessPngBytes: 0,
+          maxBase64Chars: perImgCap,
+          hardBase64Chars: perImgCap,
+        });
+        totalChars += tighter.length - results[i].length;
+        results[i] = tighter;
+      }
     }
   }
-  return null;
+
+  return results;
+}
+
+export function extractImagesFromClipboardEvent(e) {
+  const items = e?.clipboardData?.items;
+  if (!items) return [];
+  const files = [];
+  for (const item of items) {
+    if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+      const f = item.getAsFile();
+      if (f) files.push(f);
+    }
+  }
+  return files;
+}
+
+export function extractImageFromClipboardEvent(e) {
+  return extractImagesFromClipboardEvent(e)[0] || null;
 }
 
 export async function readClipboardImageBlob() {
@@ -137,13 +214,19 @@ export async function fetchScreenshotImportStatus() {
 
 export async function parseTransitScreenshot({
   imageDataUrl,
+  imageDataUrls,
   origin,
   destination,
   originName = '',
   destinationName = '',
 }) {
+  const urls = Array.isArray(imageDataUrls)
+    ? imageDataUrls.filter(Boolean)
+    : imageDataUrl
+      ? [imageDataUrl]
+      : [];
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 28000);
+  const timer = setTimeout(() => controller.abort(), urls.length > 1 ? 34000 : 28000);
   try {
     const res = await fetch('/api/routes?action=screenshot-parse', {
       method: 'POST',
@@ -152,7 +235,7 @@ export async function parseTransitScreenshot({
         Accept: 'application/json',
       },
       body: JSON.stringify({
-        imageDataUrl,
+        imageDataUrls: urls,
         origin: { lat: Number(origin.lat), lng: Number(origin.lng) },
         destination: { lat: Number(destination.lat), lng: Number(destination.lng) },
         originName,

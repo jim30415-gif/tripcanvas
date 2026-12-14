@@ -688,3 +688,105 @@ test('Role-biased geocoder rejects unrelated distant stops & pruneOutlierInterme
     }
   );
 });
+
+test('handleScreenshotParseRequest merges 2–4 screenshots in a single Gemini call and enforces count/total-size limits', async () => {
+  resetScreenshotQuotaStateForTest();
+  const env = { GEMINI_API_KEY: 'free-gemini-key' };
+
+  // 1. 超過 4 張應拒絕
+  const tooMany = await handleScreenshotParseRequest(
+    {
+      imageDataUrls: [FAKE_IMG_DATA_URL, FAKE_IMG_DATA_URL, FAKE_IMG_DATA_URL, FAKE_IMG_DATA_URL, FAKE_IMG_DATA_URL],
+      origin: KANAZAWA_ORIGIN,
+      destination: KANAZAWA_DEST,
+    },
+    { env }
+  );
+  assert.equal(tooMany.statusCode, 400);
+  assert.equal(tooMany.body.error, 'TOO_MANY_IMAGES');
+
+  // 2. 單張合規但合計超過 3 MB 應拒絕
+  const bigSingle = `data:image/jpeg;base64,${Buffer.alloc(1.2 * 1024 * 1024, 0xaa).toString('base64')}`;
+  const tooLargeTotal = await handleScreenshotParseRequest(
+    {
+      imageDataUrls: [bigSingle, bigSingle, bigSingle],
+      origin: KANAZAWA_ORIGIN,
+      destination: KANAZAWA_DEST,
+    },
+    { env }
+  );
+  assert.equal(tooLargeTotal.statusCode, 400);
+  assert.equal(tooLargeTotal.body.error, 'PAYLOAD_TOO_LARGE');
+
+  // 3. 3 張連續截圖應在單一次 Gemini 呼叫中送出全部 inlineData 與編號標籤，且只耗 1 次免費額度
+  let geminiCallCount = 0;
+  let capturedParts = null;
+  await withMockedFetch(
+    async (url, opts) => {
+      const u = String(url);
+      if (u.includes('generativelanguage.googleapis.com')) {
+        geminiCallCount += 1;
+        const payload = JSON.parse(opts.body);
+        capturedParts = payload.contents?.[0]?.parts || [];
+        return makeGeminiSuccess({
+          isTransitScreenshot: true,
+          confidence: 'high',
+          warning: '',
+          totalDurationMin: 36,
+          departureTimeText: '15:26',
+          arrivalTimeText: '16:02',
+          fareAmount: 390,
+          fareCurrency: 'JPY',
+          segments: [
+            { type: 'WALK', durationMin: 5 },
+            {
+              type: 'TRANSIT',
+              vehicleType: 'BUS',
+              lineShortName: '94',
+              lineName: '94 金沢大学線',
+              headsign: '金沢大学行',
+              durationMin: 26,
+              stopCount: 15,
+              departureStopName: '兼六園下・金沢城',
+              arrivalStopName: '金沢大学自然研前',
+              intermediateStopNames: ['横山町', '暁町', '旭町', '若松', '角間新町'],
+              departureTimeText: '15:31',
+              arrivalTimeText: '15:57',
+              colorHex: '#2E7D5B',
+            },
+            { type: 'WALK', durationMin: 5 },
+          ],
+        });
+      }
+      return makeJsonResponse({ features: [] });
+    },
+    async () => {
+      const img2 = `data:image/png;base64,${Buffer.alloc(240, 0xcd).toString('base64')}`;
+      const img3 = `data:image/webp;base64,${Buffer.alloc(240, 0xef).toString('base64')}`;
+      const res = await handleScreenshotParseRequest(
+        {
+          imageDataUrls: [FAKE_IMG_DATA_URL, img2, img3],
+          origin: KANAZAWA_ORIGIN,
+          destination: KANAZAWA_DEST,
+          originName: '兼六園',
+          destinationName: '金沢大学',
+        },
+        { env }
+      );
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.body.status, 'ok');
+      assert.equal(geminiCallCount, 1);
+      assert.equal(res.body.quota.limits.dailyParseRemaining, 79);
+
+      const inlineImages = capturedParts.filter((p) => p.inlineData);
+      const textParts = capturedParts.filter((p) => typeof p.text === 'string').map((p) => p.text);
+      assert.equal(inlineImages.length, 3);
+      assert.equal(inlineImages[0].inlineData.mimeType, 'image/jpeg');
+      assert.equal(inlineImages[1].inlineData.mimeType, 'image/png');
+      assert.equal(inlineImages[2].inlineData.mimeType, 'image/webp');
+      assert.ok(textParts[0].includes('多張連續截圖拼合規則'));
+      assert.ok(textParts.some((t) => t.includes('第 1 / 3 張截圖')));
+      assert.ok(textParts.some((t) => t.includes('第 3 / 3 張截圖')));
+    }
+  );
+});

@@ -15,8 +15,10 @@ const FALLBACK_GEMINI_MODELS = [
   'gemini-2.5-flash-lite',
 ];
 
-const MAX_IMAGE_BYTES = 1.5 * 1024 * 1024; // 1.5 MB 解碼後上限
-const MAX_STOPS_PER_REQUEST = 8; // 每次截圖最多定位 8 個站牌（上下車 + 最多 5 個均勻分佈中途站；全程免費 Photon / OSM，不觸碰 Google Places 計費）
+const MAX_IMAGES_PER_REQUEST = 4; // 單趟長路線最多合併解析 4 張連續截圖（單次 Gemini 呼叫、僅耗 1 次免費額度）
+const MAX_IMAGE_BYTES = 1.5 * 1024 * 1024; // 單張 1.5 MB 解碼後上限
+const MAX_TOTAL_IMAGE_BYTES = 3.0 * 1024 * 1024; // 多張合計 3.0 MB 解碼後上限（Base64 JSON 約 4.0 MB，安全低於 Vercel 4.5 MB）
+const MAX_STOPS_PER_REQUEST = 10; // 每次截圖最多定位 10 個站牌（支援多段轉乘與長路線中途站；全程免費 Photon / OSM，不觸碰 Google Places 計費）
 const MAX_INTERMEDIATE_STOPS = 5;
 const STOP_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_STOP_CACHE = 500;
@@ -254,6 +256,56 @@ function parseImageDataUrl(raw) {
   return { mimeType, base64Data, approxBytes };
 }
 
+function parseImageDataUrls(body) {
+  let rawList = [];
+  if (Array.isArray(body?.imageDataUrls)) {
+    rawList = body.imageDataUrls;
+  } else if (typeof body?.imageDataUrl === 'string' && body.imageDataUrl.trim()) {
+    rawList = [body.imageDataUrl];
+  }
+
+  if (rawList.length === 0) {
+    return {
+      ok: false,
+      error: 'INVALID_IMAGE',
+      message: '請上傳或貼上有效的 JPG / PNG / WebP 截圖（單張上限 1.5 MB）。',
+    };
+  }
+
+  if (rawList.length > MAX_IMAGES_PER_REQUEST) {
+    return {
+      ok: false,
+      error: 'TOO_MANY_IMAGES',
+      message: `單趟路線最多支援合併辨識 ${MAX_IMAGES_PER_REQUEST} 張截圖，請精簡張數後再試。`,
+    };
+  }
+
+  const images = [];
+  let totalBytes = 0;
+  for (const raw of rawList) {
+    const parsed = parseImageDataUrl(raw);
+    if (!parsed) {
+      return {
+        ok: false,
+        error: 'INVALID_IMAGE',
+        message: '包含無效或超過單張 1.5 MB 上限的圖片，請重新選擇 JPG / PNG / WebP 截圖。',
+      };
+    }
+    totalBytes += parsed.approxBytes;
+    images.push(parsed);
+  }
+
+  if (totalBytes > MAX_TOTAL_IMAGE_BYTES) {
+    return {
+      ok: false,
+      error: 'PAYLOAD_TOO_LARGE',
+      message: '多張截圖總容量過大（上限 3 MB），請減少張數或重新上傳。',
+    };
+  }
+
+  return { ok: true, images, totalBytes };
+}
+
 function toHalfWidthAscii(raw) {
   return String(raw || '')
     .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
@@ -477,14 +529,20 @@ const GEMINI_RESPONSE_SCHEMA = {
   required: ROOT_FIELD_ORDER,
 };
 
-function buildGeminiPrompt({ originName, destinationName, inJapan, includeSchemaHint = false }) {
+function buildGeminiPrompt({ originName, destinationName, inJapan, imageCount = 1, includeSchemaHint = false }) {
   const regionHint = inJapan
     ? '此路段位於日本（常見為 Google Maps、NAVITIME、Yahoo! 乗換案内截圖；票價幣別通常為 JPY）。特別注意：若 Google Maps 把日本公車站牌顯示成英文或連寫羅馬拼音（如 "Kenrokuen Garden・Kanazawa Castle Park"、"Kanazawadaigakushizenkenmae Bus Stop"、"Minami-cho・Oyama Jinja Shrine"），請於 departureStopName / arrivalStopName / intermediateStopNames 直接還原為正確的官方日文漢字站名（如 "兼六園下・金沢城"、"金沢大学自然研前"、"南町・尾山神社"），大幅提升 OpenStreetMap 站牌定位準確率。'
     : '此路段常見為 Google Maps、公車動態 App 或時刻表截圖（請忠實保留截圖上的繁中／原文，台灣票價幣別通常為 TWD）。';
 
+  const multiImageHint =
+    imageCount > 1
+      ? `多張連續截圖拼合規則（本次共 ${imageCount} 張）：這 ${imageCount} 張圖片為「同一趟長距離路線」因捲動過長而分段擷取的截圖（相鄰兩張圖之間常有重疊段落或重疊站名）。請依序整合為「單一完整路線」：(a) 跨圖重疊出現的同一段車程或同一站名必須自動去重，絕不可把重疊區段重複列出兩次；(b) 將第 1 張到第 ${imageCount} 張展開的所有中途停靠站依行駛順序串接完整（涵蓋前段、中段與後段站點，最多取 12 站）；(c) 整趟出發時刻、抵達時刻、總耗時與票價金額請綜合所有截圖（例如第一張頂端總覽與最後一張底部費用）完整填入。`
+      : '';
+
   const lines = [
     '你是高精度大眾運輸截圖 OCR 與結構化解析器。請仔細逐行閱讀截圖中的文字、時刻、站名，以及右側地圖路線上標註的沿途站牌，完整填寫所有欄位，不可遺漏 TRANSIT 段的路線名、上車站、下車站、中途站、耗時、站數或時刻。',
     regionHint,
+    multiImageHint,
     originName || destinationName
       ? `參考行程起終點：起點「${normalizeText(originName, 40) || '未命名'}」→ 終點「${normalizeText(destinationName, 40) || '未命名'}」。`
       : '',
@@ -513,6 +571,7 @@ function isGeminiQuotaError(httpStatus, data) {
   const statusStr = String(data?.error?.status || '').toUpperCase();
   const msg = String(data?.error?.message || '').toLowerCase();
   return (
+    statusStr === 'RESOURCE_EXCEEDED' ||
     statusStr === 'RESOURCE_EXHAUSTED' ||
     msg.includes('quota') ||
     msg.includes('rate limit') ||
@@ -578,12 +637,20 @@ function supportsGemini3VisionConfig(model) {
 async function invokeGeminiVision({
   apiKey,
   model,
+  images,
   mimeType,
   base64Data,
   prompt,
   includeSchema = true,
   useEnhancedVision = true,
 }) {
+  const imageList =
+    Array.isArray(images) && images.length > 0
+      ? images
+      : mimeType && base64Data
+        ? [{ mimeType, base64Data }]
+        : [];
+
   const generationConfig = {
     maxOutputTokens: 4096,
     responseMimeType: 'application/json',
@@ -596,19 +663,24 @@ async function invokeGeminiVision({
     generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
   }
 
+  const parts = [{ text: prompt }];
+  imageList.forEach((img, idx) => {
+    if (imageList.length > 1) {
+      parts.push({ text: `【第 ${idx + 1} / ${imageList.length} 張截圖】` });
+    }
+    parts.push({
+      inlineData: {
+        mimeType: img.mimeType,
+        data: img.base64Data,
+      },
+    });
+  });
+
   const payload = {
     contents: [
       {
         role: 'user',
-        parts: [
-          { text: prompt },
-          {
-            inlineData: {
-              mimeType,
-              data: base64Data,
-            },
-          },
-        ],
+        parts,
       },
     ],
     generationConfig,
@@ -625,7 +697,7 @@ async function invokeGeminiVision({
       },
       body: JSON.stringify(payload),
     },
-    18000
+    imageList.length > 1 ? 22000 : 18000
   );
 }
 
@@ -1661,17 +1733,18 @@ export async function handleScreenshotParseRequest(body, { ip = 'local', env = p
     };
   }
 
-  const image = parseImageDataUrl(body?.imageDataUrl);
-  if (!image) {
+  const parsedImages = parseImageDataUrls(body);
+  if (!parsedImages.ok) {
     return {
       statusCode: 400,
       body: {
         status: 'invalid_request',
-        error: 'INVALID_IMAGE',
-        message: '請上傳或貼上有效的 JPG / PNG / WebP 截圖（檔案上限 1.5 MB）。',
+        error: parsedImages.error,
+        message: parsedImages.message,
       },
     };
   }
+  const images = parsedImages.images;
 
   const origin = body?.origin;
   const destination = body?.destination;
@@ -1693,12 +1766,14 @@ export async function handleScreenshotParseRequest(body, { ip = 'local', env = p
     originName: body?.originName || '',
     destinationName: body?.destinationName || '',
     inJapan,
+    imageCount: images.length,
     includeSchemaHint: false,
   });
   const promptPlainJson = buildGeminiPrompt({
     originName: body?.originName || '',
     destinationName: body?.destinationName || '',
     inJapan,
+    imageCount: images.length,
     includeSchemaHint: true,
   });
 
@@ -1712,8 +1787,7 @@ export async function handleScreenshotParseRequest(body, { ip = 'local', env = p
     let attempt = await invokeGeminiVision({
       apiKey,
       model,
-      mimeType: image.mimeType,
-      base64Data: image.base64Data,
+      images,
       prompt: promptWithSchema,
       includeSchema: true,
       useEnhancedVision: true,
@@ -1724,8 +1798,7 @@ export async function handleScreenshotParseRequest(body, { ip = 'local', env = p
       attempt = await invokeGeminiVision({
         apiKey,
         model,
-        mimeType: image.mimeType,
-        base64Data: image.base64Data,
+        images,
         prompt: promptWithSchema,
         includeSchema: true,
         useEnhancedVision: false,
@@ -1737,8 +1810,7 @@ export async function handleScreenshotParseRequest(body, { ip = 'local', env = p
       attempt = await invokeGeminiVision({
         apiKey,
         model,
-        mimeType: image.mimeType,
-        base64Data: image.base64Data,
+        images,
         prompt: promptPlainJson,
         includeSchema: false,
         useEnhancedVision: false,

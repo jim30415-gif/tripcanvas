@@ -222,7 +222,7 @@ function createRoutesApiPlugin(env) {
 
       try {
         const postAction = parsedUrl.searchParams.get('action') || '';
-        const maxBodyBytes = postAction === 'screenshot-parse' ? 2.5 * 1024 * 1024 : 256 * 1024;
+        const maxBodyBytes = postAction === 'screenshot-parse' ? 4.2 * 1024 * 1024 : 256 * 1024;
         const body = await readJsonBody(req, maxBodyBytes);
         const result =
           postAction === 'screenshot-parse'

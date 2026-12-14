@@ -1,7 +1,8 @@
 import { convertToTwdSync, formatCurrencyAmount } from '../services/currencyClient.js';
 import {
-  compressScreenshotBlob,
-  extractImageFromClipboardEvent,
+  MAX_SCREENSHOT_IMAGES,
+  compressScreenshotBlobs,
+  extractImagesFromClipboardEvent,
   fetchScreenshotImportStatus,
   parseTransitScreenshot,
   readClipboardImageBlob,
@@ -29,12 +30,15 @@ let callbacks = {
 };
 let eventsBound = false;
 
+let pendingIdSeq = 0;
+
 function makeFreshState() {
   return {
     quotaStatus: null, // { enabled, locked, reason, message, limits }
     phase: 'idle', // 'idle' | 'parsing' | 'review' | 'rebuilding' | 'error'
     errorMessage: '',
-    previewDataUrl: '',
+    pendingImages: [], // [{ id, blob, thumbUrl }]
+    previewDataUrls: [],
     draft: null,
     builtRoute: null,
     stopStats: null,
@@ -45,12 +49,31 @@ function makeFreshState() {
   };
 }
 
+function revokeThumbUrl(url) {
+  if (typeof url === 'string' && url.startsWith('blob:') && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function clearPendingImages(state = uiState) {
+  if (!state?.pendingImages) return;
+  for (const item of state.pendingImages) {
+    revokeThumbUrl(item?.thumbUrl);
+  }
+  state.pendingImages = [];
+}
+
 export function hasPendingScreenshotReview() {
   return Boolean(uiState && (uiState.phase === 'review' || uiState.phase === 'rebuilding') && uiState.draft);
 }
 
 export function resetScreenshotImportUI() {
   const prevQuota = uiState?.quotaStatus || null;
+  clearPendingImages(uiState);
   uiState = makeFreshState();
   uiState.quotaStatus = prevQuota;
   const fileInput = document.getElementById('input-transit-screenshot');
@@ -256,17 +279,36 @@ function renderReviewCardHtml() {
     })
     .join('');
 
+  const previewUrls = Array.isArray(s.previewDataUrls) ? s.previewDataUrls : [];
+  const reviewThumbHtml =
+    previewUrls.length === 1
+      ? `<img src="${previewUrls[0]}" alt="上傳截圖預覽" class="w-14 h-20 rounded-xl object-cover border border-owl-border shrink-0 bg-white dark:bg-owl-canvas shadow-2xs" />`
+      : previewUrls.length > 1
+        ? `<div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 shrink-0 max-w-[168px]">
+            ${previewUrls
+              .map(
+                (url, i) => `
+              <div class="relative w-12 h-16 rounded-lg overflow-hidden border border-owl-border shrink-0 bg-white dark:bg-owl-canvas shadow-2xs">
+                <img src="${url}" alt="第 ${i + 1} 張截圖預覽" class="w-full h-full object-cover" />
+                <span class="absolute left-0.5 top-0.5 px-1 py-0.2 rounded bg-black/65 text-white text-[9px] font-extrabold leading-tight">#${i + 1}</span>
+              </div>
+            `
+              )
+              .join('')}
+          </div>`
+        : '';
+
   return `
     <div id="screenshot-review-card" class="rounded-2xl border-2 border-owl-primary/55 bg-owl-card p-3.5 space-y-3 shadow-xs">
       <div class="flex items-start gap-2.5">
-        ${
-          s.previewDataUrl
-            ? `<img src="${s.previewDataUrl}" alt="上傳截圖預覽" class="w-14 h-20 rounded-xl object-cover border border-owl-border shrink-0 bg-white dark:bg-owl-canvas shadow-2xs" />`
-            : ''
-        }
+        ${reviewThumbHtml}
         <div class="min-w-0 flex-1 space-y-1.5">
           <div class="flex flex-wrap items-center justify-between gap-1.5">
-            <span class="text-sm font-extrabold text-owl-text">截圖辨識結果（匯入前請核對）</span>
+            <span class="text-sm font-extrabold text-owl-text">${
+              previewUrls.length > 1
+                ? `已合併辨識 ${previewUrls.length} 張截圖（匯入前請核對）`
+                : '截圖辨識結果（匯入前請核對）'
+            }</span>
             <span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold ${confTone}">${confLabel}</span>
           </div>
           <div class="rounded-lg border px-2.5 py-1.5 text-xs font-bold leading-snug ${anchorTone}">
@@ -344,6 +386,84 @@ function renderReviewCardHtml() {
   `;
 }
 
+function renderPendingQueueHtml(pendingImages, controlsDisabled) {
+  if (!Array.isArray(pendingImages) || pendingImages.length === 0) return '';
+  const count = pendingImages.length;
+
+  const cardsHtml = pendingImages
+    .map((item, idx) => {
+      const canMoveLeft = idx > 0;
+      const canMoveRight = idx < count - 1;
+      return `
+        <div class="relative rounded-xl border border-owl-border bg-white dark:bg-owl-canvas overflow-hidden flex flex-col shadow-2xs" data-ss-pending-idx="${idx}">
+          <div class="relative aspect-[3/4] bg-owl-softBg/40 overflow-hidden">
+            <img src="${item.thumbUrl}" alt="待辨識截圖 #${idx + 1}" class="w-full h-full object-cover" />
+            <span class="absolute left-1 top-1 px-1.5 py-0.5 rounded-md bg-black/70 text-white text-[10px] font-extrabold leading-none">#${idx + 1}</span>
+            <button
+              type="button"
+              data-ss-remove-pending="${idx}"
+              ${controlsDisabled ? 'disabled' : ''}
+              title="移除第 ${idx + 1} 張截圖"
+              aria-label="移除第 ${idx + 1} 張截圖"
+              class="absolute right-1 top-1 w-6 h-6 rounded-full bg-black/65 hover:bg-[#A65D57] text-white flex items-center justify-center transition"
+            >
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+          ${
+            count > 1
+              ? `<div class="flex items-center justify-between px-1 py-1 bg-owl-panel/90 border-t border-owl-border/70">
+                  <button
+                    type="button"
+                    data-ss-move-pending="${idx}"
+                    data-ss-move-dir="-1"
+                    ${!canMoveLeft || controlsDisabled ? 'disabled' : ''}
+                    title="往前移"
+                    aria-label="將第 ${idx + 1} 張往前移"
+                    class="w-6 h-5 rounded hover:bg-owl-softBg text-owl-subtext text-xs font-extrabold flex items-center justify-center transition disabled:opacity-30"
+                  >‹</button>
+                  <span class="text-[10px] font-bold text-owl-muted">第 ${idx + 1} 張</span>
+                  <button
+                    type="button"
+                    data-ss-move-pending="${idx}"
+                    data-ss-move-dir="1"
+                    ${!canMoveRight || controlsDisabled ? 'disabled' : ''}
+                    title="往後移"
+                    aria-label="將第 ${idx + 1} 張往後移"
+                    class="w-6 h-5 rounded hover:bg-owl-softBg text-owl-subtext text-xs font-extrabold flex items-center justify-center transition disabled:opacity-30"
+                  >›</button>
+                </div>`
+              : ''
+          }
+        </div>
+      `;
+    })
+    .join('');
+
+  return `
+    <div id="screenshot-pending-queue" class="rounded-xl border border-owl-accentBorder/80 bg-owl-panel/75 p-2.5 space-y-2.5">
+      <div class="flex items-center justify-between gap-2 text-xs">
+        <span class="font-extrabold text-owl-text">已選取 ${count} / ${MAX_SCREENSHOT_IMAGES} 張截圖</span>
+        <span class="text-[11px] text-owl-subtext">${
+          count > 1 ? '依 #1 → #' + count + ' 順序合併辨識（僅耗 1 次額度）' : '長路線可再補傳／貼上最多 4 張'
+        }</span>
+      </div>
+      <div class="grid grid-cols-3 sm:grid-cols-4 gap-2">
+        ${cardsHtml}
+      </div>
+      <div class="flex items-center justify-between gap-2 pt-1 border-t border-owl-border/70">
+        <button id="btn-ss-clear-pending" type="button" ${controlsDisabled ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-owl-subtext hover:bg-owl-softBg transition">
+          清空重選
+        </button>
+        <button id="btn-ss-start-parse" type="button" ${controlsDisabled ? 'disabled' : ''} class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4F6F57] hover:bg-[#3E5C45] text-white text-xs sm:text-sm font-extrabold shadow-xs transition active:scale-95 disabled:opacity-50">
+          <i data-lucide="sparkles" class="w-4 h-4"></i>
+          <span>${count > 1 ? `開始合併辨識這 ${count} 張截圖` : '開始 AI 辨識截圖'}</span>
+        </button>
+      </div>
+    </div>
+  `;
+}
+
 export function renderScreenshotImportUI() {
   if (!uiState) uiState = makeFreshState();
   const root = document.getElementById('screenshot-import-card');
@@ -352,22 +472,42 @@ export function renderScreenshotImportUI() {
   const blocked = isQuotaBlocked();
   const isParsing = uiState.phase === 'parsing';
   const showReview = (uiState.phase === 'review' || uiState.phase === 'rebuilding') && uiState.draft;
+  const pendingCount = uiState.pendingImages?.length || 0;
+  const isQueueFull = pendingCount >= MAX_SCREENSHOT_IMAGES;
+
+  const parsingThumbs =
+    uiState.previewDataUrls?.length > 0
+      ? uiState.previewDataUrls
+      : (uiState.pendingImages || []).map((x) => x.thumbUrl).filter(Boolean);
+  const parsingCount = Math.max(1, parsingThumbs.length);
 
   const statusHtml =
     uiState.phase === 'parsing'
       ? `
         <div class="rounded-xl border border-owl-border bg-white dark:bg-owl-panel px-3.5 py-3 flex items-center gap-3">
           ${
-            uiState.previewDataUrl
-              ? `<img src="${uiState.previewDataUrl}" alt="解析中" class="w-11 h-14 rounded-lg object-cover border border-owl-border shrink-0" />`
+            parsingThumbs.length > 0
+              ? `<div class="flex items-center -space-x-3 shrink-0">
+                  ${parsingThumbs
+                    .slice(0, 4)
+                    .map(
+                      (url, i) =>
+                        `<img src="${url}" alt="解析中 #${i + 1}" class="w-10 h-14 rounded-lg object-cover border-2 border-white dark:border-owl-panel shadow-2xs" />`
+                    )
+                    .join('')}
+                </div>`
               : ''
           }
           <div class="min-w-0 flex-1 space-y-0.5">
             <div class="flex items-center gap-1.5 text-sm font-extrabold text-owl-primaryDeep">
               <i data-lucide="loader-2" class="w-4 h-4 animate-spin shrink-0"></i>
-              <span>正在以免費 AI 辨識截圖並定位公車站牌...</span>
+              <span>${
+                parsingCount > 1
+                  ? `正在合併辨識 ${parsingCount} 張截圖並定位沿途站牌...`
+                  : '正在以免費 AI 辨識截圖並定位公車站牌...'
+              }</span>
             </div>
-            <div class="text-xs text-owl-subtext">自動擷取公車號碼、上下車站、時刻與票價，並串連真實街道動線</div>
+            <div class="text-xs text-owl-subtext">自動串接重疊段落、公車號碼、上下車站、時刻與票價，並繪製真實街道動線</div>
           </div>
         </div>
       `
@@ -380,9 +520,17 @@ export function renderScreenshotImportUI() {
         : '';
 
   const controlsDisabled = blocked || isParsing;
-  const uploadBoxClass = controlsDisabled
+  const addDisabled = controlsDisabled || isQueueFull;
+  const uploadBoxClass = addDisabled
     ? 'opacity-50 pointer-events-none select-none'
     : 'cursor-pointer hover:border-owl-primary/70 hover:bg-white dark:hover:bg-owl-softBg';
+
+  const uploadBtnLabel =
+    pendingCount === 0
+      ? '上傳截圖（可複選）'
+      : isQueueFull
+        ? `已達上限 ${MAX_SCREENSHOT_IMAGES} 張`
+        : `＋ 加選截圖（${pendingCount}/${MAX_SCREENSHOT_IMAGES}）`;
 
   root.innerHTML = `
     <div class="space-y-2.5">
@@ -392,7 +540,7 @@ export function renderScreenshotImportUI() {
           <span>截圖匯入路線與公車站牌</span>
         </div>
         <span class="px-2 py-0.5 rounded-full bg-owl-softBg border border-owl-border text-[11px] font-bold text-owl-primaryDeep">
-          免費 AI 辨識
+          支援 1–${MAX_SCREENSHOT_IMAGES} 張複選
         </span>
       </div>
 
@@ -403,20 +551,25 @@ export function renderScreenshotImportUI() {
           ? `
             <div id="screenshot-dropzone" class="rounded-xl border-2 border-dashed border-owl-border bg-white/80 dark:bg-owl-panel/80 p-3 space-y-2.5 transition ${controlsDisabled ? 'opacity-60' : ''}">
               <div class="grid grid-cols-2 gap-2">
-                <label class="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-owl-primary hover:bg-owl-primaryHover text-white text-xs sm:text-sm font-extrabold shadow-2xs transition active:scale-95 ${controlsDisabled ? 'pointer-events-none opacity-60' : 'cursor-pointer'}">
+                <label class="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-owl-primary hover:bg-owl-primaryHover text-white text-xs sm:text-sm font-extrabold shadow-2xs transition active:scale-95 ${addDisabled ? 'pointer-events-none opacity-55' : 'cursor-pointer'}">
                   <i data-lucide="upload-cloud" class="w-4 h-4 shrink-0"></i>
-                  <span>上傳截圖 / 相簿</span>
-                  <input id="input-transit-screenshot" type="file" accept="image/*" ${controlsDisabled ? 'disabled' : ''} class="sr-only" />
+                  <span>${uploadBtnLabel}</span>
+                  <input id="input-transit-screenshot" type="file" accept="image/*" multiple ${addDisabled ? 'disabled' : ''} class="sr-only" />
                 </label>
-                <button id="btn-paste-transit-screenshot" type="button" ${controlsDisabled ? 'disabled' : ''} class="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white dark:bg-owl-card border border-owl-border text-owl-text text-xs sm:text-sm font-extrabold transition active:scale-95 ${uploadBoxClass}">
+                <button id="btn-paste-transit-screenshot" type="button" ${addDisabled ? 'disabled' : ''} class="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-white dark:bg-owl-card border border-owl-border text-owl-text text-xs sm:text-sm font-extrabold transition active:scale-95 ${uploadBoxClass}">
                   <i data-lucide="clipboard-paste" class="w-4 h-4 text-owl-primary shrink-0"></i>
-                  <span>貼上截圖</span>
+                  <span>${pendingCount > 0 ? '續貼截圖' : '貼上截圖'}</span>
                 </button>
               </div>
-              <p class="text-[11px] text-owl-subtext leading-relaxed text-center">
-                免手動打字！支援 Google Maps / NAVITIME / Yahoo! 乗換案内截圖（電腦可直接 <kbd class="px-1 py-0.5 rounded bg-owl-softBg border border-owl-border font-mono text-[10px]">Ctrl+V</kbd> 貼上；截圖展開停靠站可更貼合實際公車路線）
-              </p>
+              ${
+                pendingCount === 0
+                  ? `<p class="text-[11px] text-owl-subtext leading-relaxed text-center">
+                      路線較長時可一次複選或連續 <kbd class="px-1 py-0.5 rounded bg-owl-softBg border border-owl-border font-mono text-[10px]">Ctrl+V</kbd> 加入最多 ${MAX_SCREENSHOT_IMAGES} 張分段截圖（Google Maps / NAVITIME / Yahoo! 乗換案内），AI 會自動拼合重疊站點與票價
+                    </p>`
+                  : ''
+              }
             </div>
+            ${!isParsing ? renderPendingQueueHtml(uiState.pendingImages, controlsDisabled) : ''}
           `
           : ''
       }
@@ -430,7 +583,7 @@ export function renderScreenshotImportUI() {
   refreshIcons(root);
 }
 
-async function processIncomingScreenshotBlob(blob) {
+function enqueueIncomingScreenshotBlobs(rawBlobs) {
   const routeCtx = callbacks.getActiveRouteContext?.();
   if (!routeCtx) return;
 
@@ -439,7 +592,76 @@ async function processIncomingScreenshotBlob(blob) {
     showToast(uiState.quotaStatus?.message || '目前截圖辨識已暫停開放，請改用手動填寫', 'warn');
     return;
   }
+  if (uiState.phase === 'parsing') {
+    showToast('正在辨識截圖中，請稍候完成', 'info');
+    return;
+  }
 
+  const validBlobs = Array.from(rawBlobs || []).filter(
+    (b) => b instanceof Blob && (!b.type || b.type.startsWith('image/'))
+  );
+  if (validBlobs.length === 0) {
+    showToast('請選擇有效的圖片檔案（JPG / PNG / WebP）', 'warn');
+    return;
+  }
+
+  // 若先前已在核對結果頁，新貼入／選入圖片時直接開啟新一組待辨識佇列
+  if (uiState.phase === 'review' || uiState.phase === 'rebuilding') {
+    clearPendingImages(uiState);
+    uiState.draft = null;
+    uiState.builtRoute = null;
+    uiState.previewDataUrls = [];
+    uiState.dirtyStops = false;
+  }
+
+  const remaining = MAX_SCREENSHOT_IMAGES - uiState.pendingImages.length;
+  if (remaining <= 0) {
+    showToast(`單趟路線最多支援 ${MAX_SCREENSHOT_IMAGES} 張截圖，請先移除部分圖片再新增`, 'warn');
+    return;
+  }
+
+  const toAdd = validBlobs.slice(0, remaining);
+  const dropped = validBlobs.length - toAdd.length;
+  for (const blob of toAdd) {
+    const thumbUrl = typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(blob) : '';
+    uiState.pendingImages.push({
+      id: ++pendingIdSeq,
+      blob,
+      thumbUrl,
+    });
+  }
+
+  uiState.phase = 'idle';
+  uiState.errorMessage = '';
+  renderScreenshotImportUI();
+  requestAnimationFrame(() => {
+    document.getElementById('screenshot-pending-queue')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+
+  if (dropped > 0) {
+    showToast(`單趟最多支援 ${MAX_SCREENSHOT_IMAGES} 張截圖，已選取前 ${uiState.pendingImages.length} 張`, 'warn');
+  } else if (uiState.pendingImages.length === 1) {
+    showToast('已加入第 1 張截圖！可點「開始 AI 辨識」或繼續補選／貼上第 2–4 張', 'info');
+  } else {
+    showToast(`已加入至第 ${uiState.pendingImages.length} 張截圖，確認順序後點「開始合併辨識」`, 'success');
+  }
+}
+
+async function startParsingPendingScreenshots() {
+  const routeCtx = callbacks.getActiveRouteContext?.();
+  if (!routeCtx) return;
+
+  if (!uiState) uiState = makeFreshState();
+  if (isQuotaBlocked()) {
+    showToast(uiState.quotaStatus?.message || '目前截圖辨識已暫停開放，請改用手動填寫', 'warn');
+    return;
+  }
+  if (!uiState.pendingImages || uiState.pendingImages.length === 0) {
+    showToast('請先上傳或貼上至少 1 張截圖', 'warn');
+    return;
+  }
+
+  const blobsToParse = uiState.pendingImages.map((item) => item.blob);
   const seq = ++uiState.requestSeq;
   uiState.phase = 'parsing';
   uiState.errorMessage = '';
@@ -448,23 +670,23 @@ async function processIncomingScreenshotBlob(blob) {
   uiState.dirtyStops = false;
   renderScreenshotImportUI();
 
-  let compressedUrl = '';
+  let compressedUrls = [];
   try {
-    compressedUrl = await compressScreenshotBlob(blob, { maxDim: 1280, quality: 0.82 });
+    compressedUrls = await compressScreenshotBlobs(blobsToParse);
   } catch {
     if (uiState.requestSeq !== seq) return;
     uiState.phase = 'error';
-    uiState.errorMessage = '無法讀取這張圖片，請重新選擇 JPG / PNG 截圖。';
+    uiState.errorMessage = '無法讀取部分圖片，請確認皆為有效的 JPG / PNG / WebP 截圖後重試。';
     renderScreenshotImportUI();
     return;
   }
 
   if (uiState.requestSeq !== seq) return;
-  uiState.previewDataUrl = compressedUrl;
+  uiState.previewDataUrls = compressedUrls;
   renderScreenshotImportUI();
 
   const res = await parseTransitScreenshot({
-    imageDataUrl: compressedUrl,
+    imageDataUrls: compressedUrls,
     origin: routeCtx.pinA,
     destination: routeCtx.pinB,
     originName: routeCtx.pinA?.name || '',
@@ -501,11 +723,13 @@ async function processIncomingScreenshotBlob(blob) {
 
   if (res.status !== 'ok' || !res.draft || !res.route) {
     uiState.phase = 'error';
-    uiState.errorMessage = res.message || '無法解析這張截圖，請確認截圖清楚包含交通路線與站名。';
+    uiState.errorMessage = res.message || '無法解析這些截圖，請確認截圖清楚包含交通路線與站名。';
     renderScreenshotImportUI();
     return;
   }
 
+  // 解析成功後清理暫存 ObjectURL（review 畫面改用壓縮後的 previewDataUrls）
+  clearPendingImages(uiState);
   uiState.phase = 'review';
   uiState.draft = res.draft;
   uiState.builtRoute = res.route;
@@ -514,7 +738,12 @@ async function processIncomingScreenshotBlob(blob) {
   uiState.warning = res.warning || '';
   uiState.dirtyStops = false;
   renderScreenshotImportUI();
-  showToast('已完成截圖辨識！請核對下方站名與分段後點「確認匯入」', 'success');
+  showToast(
+    compressedUrls.length > 1
+      ? `已完成 ${compressedUrls.length} 張截圖合併辨識！請核對下方站名與分段後點「確認匯入」`
+      : '已完成截圖辨識！請核對下方站名與分段後點「確認匯入」',
+    'success'
+  );
 }
 
 function readDraftEditsFromDom() {
@@ -624,8 +853,8 @@ async function confirmAndImportDraft() {
 function bindDynamicScreenshotCardEvents(root) {
   const fileInput = root.querySelector('#input-transit-screenshot');
   fileInput?.addEventListener('change', (e) => {
-    const file = e.target.files?.[0];
-    if (file) processIncomingScreenshotBlob(file);
+    const files = Array.from(e.target.files || []);
+    if (files.length > 0) enqueueIncomingScreenshotBlobs(files);
     e.target.value = '';
   });
 
@@ -643,9 +872,9 @@ function bindDynamicScreenshotCardEvents(root) {
       e.preventDefault();
       dropzone.classList.remove('border-owl-primary', 'bg-owl-selectedBg');
       if (isQuotaBlocked()) return;
-      const file = e.dataTransfer?.files?.[0];
-      if (file && file.type.startsWith('image/')) {
-        processIncomingScreenshotBlob(file);
+      const imageFiles = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'));
+      if (imageFiles.length > 0) {
+        enqueueIncomingScreenshotBlobs(imageFiles);
       } else {
         showToast('請拖放圖片檔案（JPG / PNG / WebP）', 'warn');
       }
@@ -656,13 +885,50 @@ function bindDynamicScreenshotCardEvents(root) {
     if (isQuotaBlocked()) return;
     const res = await readClipboardImageBlob();
     if (res.status === 'ok' && res.blob) {
-      processIncomingScreenshotBlob(res.blob);
+      enqueueIncomingScreenshotBlobs([res.blob]);
     } else if (res.status === 'empty') {
       showToast('剪貼簿目前沒有圖片，請先截圖複製後再貼上，或直接點左側「上傳截圖」', 'info');
     } else {
-      showToast('請直接按 Ctrl+V / Cmd+V 貼上截圖，或點左側「上傳截圖 / 相簿」', 'info');
+      showToast('請直接按 Ctrl+V / Cmd+V 貼上截圖，或點左側「上傳截圖（可複選）」', 'info');
     }
   });
+
+  // 待辨識多圖佇列操作（移除、調整順序、清空、開始合併辨識）
+  root.querySelectorAll('[data-ss-remove-pending]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.ssRemovePending);
+      if (!uiState?.pendingImages || idx < 0 || idx >= uiState.pendingImages.length) return;
+      const [removed] = uiState.pendingImages.splice(idx, 1);
+      revokeThumbUrl(removed?.thumbUrl);
+      if (uiState.pendingImages.length === 0) {
+        uiState.phase = 'idle';
+        uiState.errorMessage = '';
+      }
+      renderScreenshotImportUI();
+    });
+  });
+
+  root.querySelectorAll('[data-ss-move-pending]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.ssMovePending);
+      const dir = Number(btn.dataset.ssMoveDir);
+      const list = uiState?.pendingImages;
+      if (!list) return;
+      const target = idx + dir;
+      if (idx < 0 || idx >= list.length || target < 0 || target >= list.length) return;
+      [list[idx], list[target]] = [list[target], list[idx]];
+      renderScreenshotImportUI();
+    });
+  });
+
+  root.querySelector('#btn-ss-clear-pending')?.addEventListener('click', () => {
+    clearPendingImages(uiState);
+    uiState.phase = 'idle';
+    uiState.errorMessage = '';
+    renderScreenshotImportUI();
+  });
+
+  root.querySelector('#btn-ss-start-parse')?.addEventListener('click', startParsingPendingScreenshots);
 
   // Review Card 編輯事件
   const markDirty = () => {
@@ -822,17 +1088,17 @@ export function bindScreenshotTransitUI({ getActiveRouteContext, onConfirmRoute 
   if (eventsBound) return;
   eventsBound = true;
 
-  // 在交通設定視窗開啟且位於「手動填寫紀錄」分頁時，支援直接 Ctrl+V / Cmd+V 貼上截圖
+  // 在交通設定視窗開啟且位於「手動填寫紀錄」分頁時，支援直接 Ctrl+V / Cmd+V 連續貼上多張截圖
   document.addEventListener('paste', (e) => {
     const ctx = callbacks.getActiveRouteContext?.();
     if (!ctx || ctx.selectedMode !== 'transit' || ctx.transitSubTab !== 'manual') return;
     const modal = document.getElementById('modal-transport');
     if (!modal || modal.classList.contains('hidden')) return;
 
-    const imageFile = extractImageFromClipboardEvent(e);
-    if (!imageFile) return;
+    const imageFiles = extractImagesFromClipboardEvent(e);
+    if (imageFiles.length === 0) return;
 
     e.preventDefault();
-    processIncomingScreenshotBlob(imageFile);
+    enqueueIncomingScreenshotBlobs(imageFiles);
   });
 }
