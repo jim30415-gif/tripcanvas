@@ -248,6 +248,7 @@ function bindItineraryInteractions(day, { onOpenPinDetail, onOpenTransport, onRe
     let longPressTimer = null;
     let isDragging = false;
     let startedOnHandle = false;
+    let didScroll = false;
     let startX = 0;
     let startY = 0;
     let pointerId = null;
@@ -391,6 +392,7 @@ function bindItineraryInteractions(day, { onOpenPinDetail, onOpenTransport, onRe
 
     const onListScroll = () => {
       if (!isDragging) {
+        didScroll = true;
         clearTimer();
         window.removeEventListener('pointermove', onPointerMove);
       }
@@ -401,11 +403,13 @@ function bindItineraryInteractions(day, { onOpenPinDetail, onOpenTransport, onRe
       const moved = Math.hypot(e.clientX - startX, e.clientY - startY);
       const wasDragging = isDragging;
       const wasHandle = startedOnHandle;
+      const wasScrolled = didScroll;
       endDrag(true);
 
       if (
         !wasDragging &&
         !wasHandle &&
+        !wasScrolled &&
         moved < 9 &&
         !e.target.closest('.drag-handle') &&
         !e.target.closest('.btn-card-gmaps') &&
@@ -434,15 +438,20 @@ function bindItineraryInteractions(day, { onOpenPinDetail, onOpenTransport, onRe
       startX = e.clientX;
       startY = e.clientY;
       pointerId = e.pointerId;
+      didScroll = false;
       startedOnHandle = Boolean(e.target.closest('.drag-handle'));
       activeDragCancel = cancelDrag;
 
-      const pressDelay = startedOnHandle ? 75 : e.pointerType === 'touch' ? 420 : 250;
-      longPressTimer = setTimeout(() => {
-        card.classList.add('longpress-active');
-        setTimeout(() => card.classList.remove('longpress-active'), 450);
-        startDrag(startY);
-      }, pressDelay);
+      // 手機觸控僅允許從右側拖曳手把啟動排序，避免左手滑動捲動列表時誤觸移動標點
+      const canDragFromHere = startedOnHandle || e.pointerType === 'mouse';
+      if (canDragFromHere) {
+        const pressDelay = startedOnHandle ? 75 : 250;
+        longPressTimer = setTimeout(() => {
+          card.classList.add('longpress-active');
+          setTimeout(() => card.classList.remove('longpress-active'), 450);
+          startDrag(startY);
+        }, pressDelay);
+      }
 
       listEl.addEventListener('scroll', onListScroll, { passive: true });
       window.addEventListener('pointermove', onPointerMove, { passive: false });
@@ -499,22 +508,22 @@ export function renderLeftPanel(callbacks) {
       <div class="pin-item-block" data-pin-index="${idx}" data-pin-id="${safePinId}">
         <div tabindex="0" role="button" aria-label="編輯景點 ${escapeHTML(pin.name)}" class="pin-card group relative bg-owl-card hover:bg-owl-selectedBg/75 border border-owl-cardBorder hover:border-owl-accentBorder rounded-2xl p-3 shadow-xs hover:shadow-soft transition cursor-pointer touch-pan-y focus:outline-none focus-visible:ring-2 focus-visible:ring-owl-primary/40" data-pin-index="${idx}" data-pin-id="${safePinId}">
           <div class="flex items-center gap-2">
-            <div class="drag-handle flex flex-col items-center justify-center gap-1 min-w-[38px] min-h-[44px] -ml-1.5 pl-1.5 pr-1 py-1 cursor-grab active:cursor-grabbing text-owl-muted group-hover:text-owl-primaryDeep shrink-0 touch-none" title="按住上下拖曳調整順序">
+            <!-- 左側純序號圓點（不觸發拖曳，方便手機左手自然上下滑動清單） -->
+            <div class="flex items-center justify-center w-6 shrink-0">
               <span class="w-6 h-6 rounded-full text-white text-xs font-extrabold flex items-center justify-center shadow-xs" style="background:${safeDayColor};">
                 ${idx + 1}
               </span>
-              <i data-lucide="grip-horizontal" class="w-3.5 h-3.5"></i>
             </div>
 
             ${
               hasImg
                 ? `
-              <div class="pin-thumb-box w-12 h-12 rounded-xl overflow-hidden border border-owl-cardBorder bg-owl-canvas shrink-0 shadow-2xs">
+              <div class="pin-thumb-box w-11 h-11 sm:w-12 sm:h-12 rounded-xl overflow-hidden border border-owl-cardBorder bg-owl-canvas shrink-0 shadow-2xs">
                 ${renderImageContent(pin.image, 'w-full h-full')}
               </div>
             `
                 : `
-              <div class="pin-thumb-box w-12 h-12 rounded-xl border border-dashed border-owl-border bg-owl-selectedBg/60 text-owl-muted flex items-center justify-center shrink-0">
+              <div class="pin-thumb-box w-11 h-11 sm:w-12 sm:h-12 rounded-xl border border-dashed border-owl-border bg-owl-selectedBg/60 text-owl-muted flex items-center justify-center shrink-0">
                 <i data-lucide="image-plus" class="w-4 h-4"></i>
               </div>
             `
@@ -537,8 +546,8 @@ export function renderLeftPanel(callbacks) {
               }
             </div>
 
-            <!-- 右側上下對稱快速操作列：上方 Google Maps 導出、下方快速刪除 -->
-            <div class="flex flex-col items-center justify-center gap-1 shrink-0 pl-0.5">
+            <!-- 右側快速操作列：上方 Google Maps 導出、下方快速刪除 -->
+            <div class="flex flex-col items-center justify-center gap-1 shrink-0">
               <a
                 href="${escapeHTML(gmapsUrl)}"
                 target="_blank"
@@ -558,6 +567,11 @@ export function renderLeftPanel(callbacks) {
               >
                 <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
               </button>
+            </div>
+
+            <!-- 最右側專屬拖曳排序手把（遠離手機左手滑動區，避免誤觸） -->
+            <div class="drag-handle self-stretch flex items-center justify-center w-9 min-h-[48px] -mr-2 pl-2 pr-1.5 border-l border-owl-border/60 cursor-grab active:cursor-grabbing text-owl-muted hover:text-owl-primaryDeep group-hover:text-owl-subtext shrink-0 touch-none" title="按住右側手把上下拖曳調整順序" aria-label="按住上下拖曳調整 ${escapeHTML(pin.name)} 順序">
+              <i data-lucide="grip-vertical" class="w-4 h-4"></i>
             </div>
           </div>
         </div>

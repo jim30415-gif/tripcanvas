@@ -422,9 +422,11 @@ aside.right-panel {
   -webkit-user-drag: none;
   pointer-events: none;
 }
-.pin-marker-wrap:hover {
-  transform: translate(-50%, -94%) scale(1.07) !important;
-  z-index: 999 !important;
+@media (hover: hover) and (pointer: fine) {
+  .pin-marker-wrap:hover {
+    transform: translate(-50%, -94%) scale(1.07) !important;
+    z-index: 999 !important;
+  }
 }
 .pin-marker-wrap.pin-repositioning,
 .pin-marker-wrap.pin-repositioning:hover {
@@ -434,6 +436,17 @@ aside.right-panel {
 }
 .pin-marker-wrap.pin-repositioning .pin-bubble-frame {
   box-shadow: 0 0 0 6px rgba(154, 123, 92, 0.34), 0 18px 34px -6px rgba(58, 44, 33, 0.38) !important;
+}
+.pin-visit-badge {
+  transition: transform 140ms var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .pin-visit-badge:hover {
+    transform: scale(1.16);
+  }
+}
+.pin-visit-badge:active {
+  transform: scale(0.92);
 }
 
 /* 路徑中點資訊膠囊微動畫 */

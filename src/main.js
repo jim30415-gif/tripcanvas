@@ -29,7 +29,7 @@ import {
   showUserLocationMarker,
   applyMapTheme,
 } from './map/mapInit.js';
-import { isPinRepositioning, renderDayPinsOnMap, wasPinRecentlyDragged } from './map/pinRenderer.js';
+import { isPinRepositioning, renderVisibleDaysPinsOnMap, wasPinRecentlyDragged } from './map/pinRenderer.js';
 import { drawRouteSegmentOnMap } from './map/routeRenderer.js';
 import { renderLeftPanel } from './ui/leftPanel.js';
 import { renderRightPanel, closeDesktopExpenseSheet } from './ui/rightPanel.js';
@@ -318,11 +318,11 @@ function renderMapLayers() {
   const state = getState();
   const activeDayId = state.activeDayId;
 
-  state.days.forEach((day) => {
-    if (!day.visible) return;
-    const isActive = day.id === activeDayId;
+  const visibleDays = state.days.filter((day) => day.visible);
 
-    // 1. 繪製貼合道路的陸路路徑與分段大眾運輸路徑
+  // 1. 繪製貼合道路的陸路路徑與分段大眾運輸路徑
+  visibleDays.forEach((day) => {
+    const isActive = day.id === activeDayId;
     day.pins.forEach((pin, idx) => {
       const nextPin = day.pins[idx + 1];
       if (!nextPin || !pin.transportToNext) return;
@@ -330,20 +330,20 @@ function renderMapLayers() {
         openTransportModal(dId, pIdx);
       });
     });
-
-    // 2. 繪製該天數所有標點氣泡（支援長按拖曳微調地圖位置）
-    renderDayPinsOnMap(
-      overlayGroup,
-      day,
-      isActive,
-      (dId, pinId) => {
-        openPinDetailModal(dId, pinId);
-      },
-      (dId, pinId, nextLat, nextLng) => {
-        movePinToCoordinate(dId, pinId, nextLat, nextLng);
-      }
-    );
   });
+
+  // 2. 跨可見天數繪製所有標點氣泡（同地點多次造訪會於上方並列不同天數代表色圈圈，並支援長按微調位置）
+  renderVisibleDaysPinsOnMap(
+    overlayGroup,
+    visibleDays,
+    activeDayId,
+    (dId, pinId) => {
+      openPinDetailModal(dId, pinId);
+    },
+    (dId, pinId, nextLat, nextLng) => {
+      movePinToCoordinate(dId, pinId, nextLat, nextLng);
+    }
+  );
 }
 
 function selectDayAndFocus(dayId) {
