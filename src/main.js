@@ -22,6 +22,7 @@ import {
   getOverlayGroup,
   invalidateMapSize,
   fitBoundsToPoints,
+  flyToPoint,
   isMapAnimatingZoom,
   onNextMapZoomEnd,
   showBasemapPoiPopover,
@@ -29,7 +30,13 @@ import {
   showUserLocationMarker,
   applyMapTheme,
 } from './map/mapInit.js';
-import { isPinRepositioning, renderVisibleDaysPinsOnMap, wasPinRecentlyDragged } from './map/pinRenderer.js';
+import {
+  clearUnlockedPinState,
+  isPinRepositioning,
+  renderVisibleDaysPinsOnMap,
+  unlockPinOnMap,
+  wasPinRecentlyDragged,
+} from './map/pinRenderer.js';
 import { drawRouteSegmentOnMap } from './map/routeRenderer.js';
 import { renderLeftPanel } from './ui/leftPanel.js';
 import { renderRightPanel, closeDesktopExpenseSheet } from './ui/rightPanel.js';
@@ -49,8 +56,17 @@ import {
 } from './ui/mobileNav.js';
 import { initTheme } from './ui/theme.js';
 import { initNightSky, syncNightSkyActive } from './ui/nightSky.js';
-import { openCustomDialog, showToast } from './ui/dialog.js';
-import { bindGlobalImageFallback, refreshIcons, sanitizeHexColor, uid } from './utils/format.js';
+import { isCustomDialogOpen, openCustomDialog, showToast } from './ui/dialog.js';
+import { bindImageLightboxEvents, isImageLightboxOpen, openImageLightbox } from './ui/imageLightbox.js';
+import { findDensePinClusters } from './utils/clusterZoom.js';
+import { buildGoogleMapsPlaceUrl } from './utils/geo.js';
+import {
+  bindGlobalImageFallback,
+  refreshIcons,
+  renderImageContent,
+  sanitizeHexColor,
+  uid,
+} from './utils/format.js';
 
 const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
 
@@ -296,6 +312,155 @@ function flushDeferredDragRender() {
   });
 }
 
+let activeChildSpotPreviewCtx = null;
+let activeChildPickRequest = null;
+
+function closeChildSpotPreviewModal() {
+  document.getElementById('modal-childspot-preview')?.classList.add('hidden');
+  activeChildSpotPreviewCtx = null;
+}
+
+function previewPinOrChildImage(dayId, pinId, childId = null) {
+  const state = getState();
+  const day = state.days.find((d) => d.id === dayId);
+  const pin = day?.pins.find((p) => p.id === pinId);
+  if (!pin) return;
+
+  if (childId) {
+    const child = (pin.childSpots || []).find((c) => c.id === childId);
+    if (!child?.image) return;
+    openImageLightbox(child.image, {
+      title: `${pin.name} · ${child.name}`,
+      onEdit: () => openPinDetailModal(dayId, pinId, { focusChildId: childId }),
+    });
+    return;
+  }
+
+  if (!pin.image) return;
+  openImageLightbox(pin.image, {
+    title: pin.name,
+    onEdit: () => openPinDetailModal(dayId, pinId),
+  });
+}
+
+function openChildSpotPreviewModal(dayId, pinId, childId) {
+  const state = getState();
+  const day = state.days.find((d) => d.id === dayId);
+  const pin = day?.pins.find((p) => p.id === pinId);
+  const child = (pin?.childSpots || []).find((c) => c.id === childId);
+  if (!day || !pin || !child) return;
+
+  activeChildSpotPreviewCtx = { dayId, pinId, childId };
+  const modal = document.getElementById('modal-childspot-preview');
+  const thumbEl = document.getElementById('childspot-preview-thumb');
+  const parentEl = document.getElementById('childspot-preview-parent');
+  const titleEl = document.getElementById('childspot-preview-title');
+  const notesEl = document.getElementById('childspot-preview-notes');
+  const posBadgeEl = document.getElementById('childspot-preview-pos-badge');
+  const resetBtn = document.getElementById('btn-childspot-preview-reset-pos');
+  const gmapsLink = document.getElementById('btn-childspot-preview-gmaps');
+  if (!modal) return;
+
+  const safeColor = sanitizeHexColor(day.color);
+  if (thumbEl) {
+    if (child.image) {
+      thumbEl.innerHTML = renderImageContent(child.image, 'w-full h-full');
+      thumbEl.classList.add('cursor-zoom-in');
+      thumbEl.setAttribute('title', '點擊查看完整圖案');
+      thumbEl.onclick = () => previewPinOrChildImage(dayId, pinId, childId);
+    } else {
+      thumbEl.innerHTML = `<span class="w-8 h-8 rounded-full flex items-center justify-center text-white shadow-xs" style="background:${safeColor};"><i data-lucide="sparkles" class="w-4 h-4"></i></span>`;
+      thumbEl.classList.remove('cursor-zoom-in');
+      thumbEl.removeAttribute('title');
+      thumbEl.onclick = null;
+    }
+  }
+
+  if (parentEl) parentEl.textContent = `${day.name} · ${pin.name} 的子景點`;
+  if (titleEl) titleEl.textContent = child.name;
+  if (notesEl) {
+    notesEl.textContent = child.notes || '尚未填寫備註，可點右下角「編輯子景點」補充說明或更換圖示。';
+    notesEl.classList.toggle('text-owl-muted', !child.notes);
+  }
+
+  const hasCustom = Boolean(child.customPosition && Number.isFinite(child.lat) && Number.isFinite(child.lng));
+  if (posBadgeEl) {
+    posBadgeEl.textContent = hasCustom
+      ? `📍 自訂展開位置（${child.lat.toFixed(5)}, ${child.lng.toFixed(5)}）· 可在地圖直接拖曳調整`
+      : '✨ 預設於母景點旁展開（在地圖拖曳氣泡即可自訂彈開位置）';
+  }
+  resetBtn?.classList.toggle('hidden', !hasCustom);
+
+  if (gmapsLink) {
+    gmapsLink.href = buildGoogleMapsPlaceUrl({
+      name: `${pin.name} ${child.name}`,
+      lat: hasCustom ? child.lat : pin.lat,
+      lng: hasCustom ? child.lng : pin.lng,
+    });
+  }
+
+  modal.classList.remove('hidden');
+  refreshIcons(modal);
+}
+
+function moveChildSpotToCoordinate(dayId, pinId, childId, lat, lng) {
+  mapRenderDeferredForDrag = false;
+  const state = getState();
+  const day = state.days.find((d) => d.id === dayId);
+  const pin = day?.pins.find((p) => p.id === pinId);
+  const child = (pin?.childSpots || []).find((c) => c.id === childId);
+  if (!child) return;
+
+  child.customPosition = true;
+  child.lat = Number(lat.toFixed(6));
+  child.lng = Number(lng.toFixed(6));
+  saveState((msg) => showToast(msg, 'error'));
+  unlockPinOnMap(dayId, pinId, { animate: false });
+  renderAll();
+  showToast(`已將子景點「${child.name}」定點至新位置（可於設定恢復預設）`, 'success');
+}
+
+function startChildSpotMapPick({ childName, parentLat, parentLng, onPicked, onCancel }) {
+  cancelChildSpotMapPick(false);
+  activeChildPickRequest = { onPicked, onCancel };
+  const banner = document.getElementById('child-spot-pick-banner');
+  const textEl = document.getElementById('child-spot-pick-text');
+  const panelMap = document.getElementById('panel-map');
+  if (textEl) {
+    textEl.textContent = `請點擊地圖指定子景點「${childName || '子景點'}」的彈開位置`;
+  }
+  banner?.classList.remove('hidden');
+  panelMap?.classList.add('child-pick-mode');
+  refreshIcons(banner);
+
+  if (Number.isFinite(parentLat) && Number.isFinite(parentLng)) {
+    const z = getMapZoom();
+    flyToPoint(parentLat, parentLng, Math.max(16, Number.isFinite(z) ? z : 16));
+  }
+}
+
+function cancelChildSpotMapPick(notifyCancel = true) {
+  const req = activeChildPickRequest;
+  activeChildPickRequest = null;
+  document.getElementById('child-spot-pick-banner')?.classList.add('hidden');
+  document.getElementById('panel-map')?.classList.remove('child-pick-mode');
+  if (notifyCancel && typeof req?.onCancel === 'function') {
+    req.onCancel();
+  }
+}
+
+function consumeChildSpotMapPick(lat, lng) {
+  if (!activeChildPickRequest) return false;
+  const req = activeChildPickRequest;
+  activeChildPickRequest = null;
+  document.getElementById('child-spot-pick-banner')?.classList.add('hidden');
+  document.getElementById('panel-map')?.classList.remove('child-pick-mode');
+  if (typeof req.onPicked === 'function') {
+    req.onPicked(lat, lng);
+  }
+  return true;
+}
+
 function renderMapLayers() {
   const overlayGroup = getOverlayGroup();
   if (!overlayGroup) return;
@@ -332,7 +497,7 @@ function renderMapLayers() {
     });
   });
 
-  // 2. 跨可見天數繪製所有標點氣泡（同地點多次造訪會於上方並列不同天數代表色圈圈，並支援長按微調位置）
+  // 2. 跨可見天數繪製所有標點氣泡（點擊跳動解鎖防誤拖曳、同地點多天並列色圈、母景點點擊展開子景點）
   renderVisibleDaysPinsOnMap(
     overlayGroup,
     visibleDays,
@@ -342,6 +507,17 @@ function renderMapLayers() {
     },
     (dId, pinId, nextLat, nextLng) => {
       movePinToCoordinate(dId, pinId, nextLat, nextLng);
+    },
+    {
+      onPinImagePreview: (dId, pinId, childId) => {
+        previewPinOrChildImage(dId, pinId, childId || null);
+      },
+      onChildSpotClick: (dId, pinId, childId) => {
+        openChildSpotPreviewModal(dId, pinId, childId);
+      },
+      onChildSpotMove: (dId, pinId, childId, nextLat, nextLng) => {
+        moveChildSpotToCoordinate(dId, pinId, childId, nextLat, nextLng);
+      },
     }
   );
 }
@@ -441,6 +617,7 @@ async function deletePinWithUndo(dayId, pinId) {
 function renderLeft() {
   renderLeftPanel({
     onOpenPinDetail: (dayId, pinId) => openPinDetailModal(dayId, pinId),
+    onPreviewPinImage: (dayId, pinId) => previewPinOrChildImage(dayId, pinId),
     onOpenTransport: (dayId, pinIdx) => openTransportModal(dayId, pinIdx),
     onSelectDay: (dayId) => selectDayAndFocus(dayId),
     onAddDay: () => createAndAddNewDay(),
@@ -523,6 +700,73 @@ function fitMapToVisiblePins(silentIfEmpty = false) {
       ? getMobileFitBoundsOptions({ daysPopupOpen: false })
       : getDesktopFitBoundsOptions(15);
   fitBoundsToPoints(pts, opts);
+}
+
+let denseClusterCycle = { signature: '', step: 0 };
+
+function focusNextDenseCluster() {
+  const state = getState();
+  const activeDay = getActiveDay(state);
+  let sourcePins = [];
+  let scopeLabel = '';
+
+  if (activeDay && activeDay.visible && activeDay.pins.length >= 2) {
+    sourcePins = activeDay.pins;
+    scopeLabel = activeDay.name || '目前天數';
+  } else {
+    state.days.forEach((d) => {
+      if (!d.visible) return;
+      sourcePins.push(...d.pins);
+    });
+    scopeLabel = '所有可見圖層';
+  }
+
+  if (sourcePins.length === 0) {
+    showToast('目前地圖上沒有可供放大的標點', 'info');
+    return;
+  }
+
+  const clusters = findDensePinClusters(sourcePins);
+  if (clusters.length === 0) {
+    fitMapToVisiblePins(false);
+    return;
+  }
+
+  const signature = `${scopeLabel}|${sourcePins.map((p) => `${p.id}:${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join(';')}`;
+  if (denseClusterCycle.signature !== signature) {
+    denseClusterCycle = { signature, step: 0 };
+  }
+
+  // 當密集區只涵蓋部分標點或存在多個密集區時，輪巡完各密集區後最後一步切回全景
+  const hasSubsetOrMultiple = clusters.length > 1 || clusters[0].totalPinCount < sourcePins.length;
+  const totalSteps = hasSubsetOrMultiple ? clusters.length + 1 : 1;
+  const currentStep = denseClusterCycle.step % totalSteps;
+  denseClusterCycle.step = (currentStep + 1) % totalSteps;
+
+  const getFitOpts = (maxZoom) =>
+    window.innerWidth < 1024 && hasOpenMobileOverlay()
+      ? { ...getMobileFitBoundsOptions({ daysPopupOpen: false }), maxZoom }
+      : getDesktopFitBoundsOptions(maxZoom);
+
+  if (hasSubsetOrMultiple && currentStep === clusters.length) {
+    fitBoundsToPoints(
+      sourcePins.map((p) => [p.lat, p.lng]),
+      getFitOpts(15)
+    );
+    showToast(`已切回「${scopeLabel}」完整範圍`, 'info');
+    return;
+  }
+
+  const target = clusters[currentStep];
+  const targetMaxZoom = target.diameterMeters <= 900 ? 17 : 16;
+  fitBoundsToPoints(target.points, getFitOpts(targetMaxZoom));
+
+  const indexTag = clusters.length > 1 ? `（${currentStep + 1}/${clusters.length}）` : '';
+  const nextHint = hasSubsetOrMultiple ? '，再點可切換下一區或全景' : '';
+  showToast(
+    `已局部放大密集區${indexTag}：「${target.anchorName}」周邊共 ${target.totalPinCount} 個標點${nextHint}`,
+    'success'
+  );
 }
 
 let isLocatingUser = false;
@@ -712,7 +956,40 @@ function importJSON(file) {
 
 function bindGlobalEvents() {
   document.getElementById('btn-locate-user')?.addEventListener('click', locateCurrentUser);
+  document.getElementById('btn-focus-cluster')?.addEventListener('click', focusNextDenseCluster);
+  document.getElementById('btn-cancel-child-pick')?.addEventListener('click', () => cancelChildSpotMapPick(true));
   document.getElementById('btn-add-day')?.addEventListener('click', createAndAddNewDay);
+
+  // 子景點快速預覽卡按鈕
+  const childPreviewModal = document.getElementById('modal-childspot-preview');
+  childPreviewModal?.addEventListener('click', (e) => {
+    if (e.target === childPreviewModal) closeChildSpotPreviewModal();
+  });
+  document.getElementById('btn-close-childspot-preview')?.addEventListener('click', closeChildSpotPreviewModal);
+  document.getElementById('btn-childspot-preview-edit')?.addEventListener('click', () => {
+    const ctx = activeChildSpotPreviewCtx;
+    closeChildSpotPreviewModal();
+    if (ctx) {
+      openPinDetailModal(ctx.dayId, ctx.pinId, { focusChildId: ctx.childId });
+    }
+  });
+  document.getElementById('btn-childspot-preview-reset-pos')?.addEventListener('click', () => {
+    const ctx = activeChildSpotPreviewCtx;
+    if (!ctx) return;
+    const state = getState();
+    const day = state.days.find((d) => d.id === ctx.dayId);
+    const pin = day?.pins.find((p) => p.id === ctx.pinId);
+    const child = (pin?.childSpots || []).find((c) => c.id === ctx.childId);
+    if (!child) return;
+    delete child.customPosition;
+    delete child.lat;
+    delete child.lng;
+    saveState((msg) => showToast(msg, 'error'));
+    closeChildSpotPreviewModal();
+    unlockPinOnMap(ctx.dayId, ctx.pinId, { animate: false });
+    renderAll();
+    showToast(`已將子景點「${child.name}」恢復為預設旁側排列`, 'success');
+  });
 
   // 電腦版左右欄獨立收合／展開箭頭 ＋ 全螢幕地圖切換
   document.getElementById('btn-collapse-left')?.addEventListener('click', () => {
@@ -749,6 +1026,9 @@ function bindGlobalEvents() {
 
   bindTripsDrawerEvents({
     onTripSwitched: (shouldRefit) => {
+      cancelChildSpotMapPick(false);
+      closeChildSpotPreviewModal();
+      clearUnlockedPinState();
       renderAll();
       if (shouldRefit) {
         triggerBackgroundResolve(true);
@@ -758,12 +1038,14 @@ function bindGlobalEvents() {
   });
 
   bindSearchBarEvents({ onAddPinAtCoordinate: addPinAtCoordinate });
+  bindImageLightboxEvents();
   bindPinModalEvents({
     onStateChanged: () => {
       renderAll();
       triggerBackgroundResolve(false);
     },
     onDeletePin: (dayId, pinId) => deletePinWithUndo(dayId, pinId),
+    onRequestPickChildPosition: (req) => startChildSpotMapPick(req),
   });
   bindTransportModalEvents({ onStateChanged: renderAll });
   bindExportModalEvents({ onExportJson: exportJSON });
@@ -775,6 +1057,20 @@ function bindGlobalEvents() {
       renderMapLayers();
     },
     onAddDay: createAndAddNewDay,
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (isImageLightboxOpen() || isCustomDialogOpen()) return;
+    if (activeChildPickRequest) {
+      cancelChildSpotMapPick(true);
+      return;
+    }
+    if (activeChildSpotPreviewCtx) {
+      closeChildSpotPreviewModal();
+      return;
+    }
+    clearUnlockedPinState();
   });
 
   window.addEventListener('resize', () => invalidateMapSize());
@@ -822,7 +1118,9 @@ function cancelBasemapPoiLookup() {
 }
 
 async function handleBasemapPoiClick({ placeId, lat, lng }) {
+  if (consumeChildSpotMapPick(lat, lng)) return;
   if (wasPinRecentlyDragged()) return;
+  clearUnlockedPinState();
   if (window.innerWidth < 1024 && hasOpenMobileOverlay()) {
     closeAllMobileOverlays();
     return;
@@ -937,9 +1235,11 @@ async function boot() {
     refreshIcons();
 
     await initMap({
-      onMapClick: () => {
+      onMapClick: (lat, lng) => {
+        if (consumeChildSpotMapPick(lat, lng)) return;
         if (wasPinRecentlyDragged()) return;
         hideBasemapPoiPopover();
+        clearUnlockedPinState();
         // 單點地圖空處永不誤加標點：僅優先收合展開中的手機浮動面板或桌機支出明細
         if (window.innerWidth < 1024 && hasOpenMobileOverlay()) {
           closeAllMobileOverlays();
@@ -949,9 +1249,11 @@ async function boot() {
       },
       onMapRightClick: (lat, lng) => {
         // 電腦統一右鍵新增、手機統一長按地圖空處新增
+        if (activeChildPickRequest) return;
         if (wasPinRecentlyDragged()) return;
         if (window.innerWidth < 1024 && hasOpenMobileOverlay()) return;
         hideBasemapPoiPopover();
+        clearUnlockedPinState();
         addPinAtCoordinate(lat, lng);
       },
       onBasemapPoiClick: (poi) => {

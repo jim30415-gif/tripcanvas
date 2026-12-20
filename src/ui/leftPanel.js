@@ -214,7 +214,10 @@ function renderConnectorHTML(day, safeDayColor, pin, idx) {
   `;
 }
 
-function bindItineraryInteractions(day, { onOpenPinDetail, onOpenTransport, onReorderPins, onDeletePin }) {
+function bindItineraryInteractions(
+  day,
+  { onOpenPinDetail, onOpenTransport, onReorderPins, onDeletePin, onPreviewPinImage }
+) {
   const listEl = document.getElementById('itinerary-list');
   if (!listEl) return;
 
@@ -225,10 +228,20 @@ function bindItineraryInteractions(day, { onOpenPinDetail, onOpenTransport, onRe
     });
   });
 
-  // 單景點直接跳轉 Google Maps 與快速刪除按鈕（避免誤觸開詳情或長按拖曳）
+  // 單景點直接跳轉 Google Maps、快速刪除與點擊縮圖查看完整大圖（避免誤觸開詳情或拖曳）
   listEl.querySelectorAll('.btn-card-gmaps').forEach((link) => {
     link.addEventListener('pointerdown', (e) => e.stopPropagation());
     link.addEventListener('click', (e) => e.stopPropagation());
+  });
+
+  listEl.querySelectorAll('.pin-thumb-previewable').forEach((thumbBtn) => {
+    thumbBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    thumbBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (typeof onPreviewPinImage === 'function') {
+        onPreviewPinImage(day.id, thumbBtn.dataset.previewPinId);
+      }
+    });
   });
 
   listEl.querySelectorAll('.btn-card-delete').forEach((btn) => {
@@ -412,6 +425,7 @@ function bindItineraryInteractions(day, { onOpenPinDetail, onOpenTransport, onRe
         !wasScrolled &&
         moved < 9 &&
         !e.target.closest('.drag-handle') &&
+        !e.target.closest('.pin-thumb-previewable') &&
         !e.target.closest('.btn-card-gmaps') &&
         !e.target.closest('.btn-card-delete')
       ) {
@@ -433,7 +447,13 @@ function bindItineraryInteractions(day, { onOpenPinDetail, onOpenTransport, onRe
 
     card.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
-      if (e.target.closest('.btn-card-gmaps') || e.target.closest('.btn-card-delete')) return;
+      if (
+        e.target.closest('.pin-thumb-previewable') ||
+        e.target.closest('.btn-card-gmaps') ||
+        e.target.closest('.btn-card-delete')
+      ) {
+        return;
+      }
       if (pointerId !== null) return;
       startX = e.clientX;
       startY = e.clientY;
@@ -499,6 +519,7 @@ export function renderLeftPanel(callbacks) {
   let html = '';
   day.pins.forEach((pin, idx) => {
     const subCount = (pin.subSpots || []).length;
+    const childCount = (pin.childSpots || []).length;
     const hasNext = idx < day.pins.length - 1;
     const hasImg = Boolean(pin.image);
     const gmapsUrl = buildGoogleMapsPlaceUrl(pin);
@@ -518,9 +539,9 @@ export function renderLeftPanel(callbacks) {
             ${
               hasImg
                 ? `
-              <div class="pin-thumb-box w-11 h-11 sm:w-12 sm:h-12 rounded-xl overflow-hidden border border-owl-cardBorder bg-owl-canvas shrink-0 shadow-2xs">
+              <button type="button" data-preview-pin-id="${safePinId}" title="點擊查看完整圖案" aria-label="查看 ${escapeHTML(pin.name)} 完整圖案" class="pin-thumb-box pin-thumb-previewable w-11 h-11 sm:w-12 sm:h-12 rounded-xl overflow-hidden border border-owl-cardBorder hover:border-owl-primary bg-owl-canvas shrink-0 shadow-2xs">
                 ${renderImageContent(pin.image, 'w-full h-full')}
-              </div>
+              </button>
             `
                 : `
               <div class="pin-thumb-box w-11 h-11 sm:w-12 sm:h-12 rounded-xl border border-dashed border-owl-border bg-owl-selectedBg/60 text-owl-muted flex items-center justify-center shrink-0">
@@ -533,13 +554,25 @@ export function renderLeftPanel(callbacks) {
               <h3 class="text-[15px] font-bold text-owl-text truncate">${escapeHTML(pin.name)}</h3>
               ${pin.notes ? `<p class="text-xs text-owl-subtext truncate mt-0.5">${escapeHTML(pin.notes)}</p>` : ''}
               ${
-                subCount > 0
+                childCount > 0 || subCount > 0
                   ? `
                 <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-owl-softBg text-xs font-semibold text-owl-subtext whitespace-nowrap">
-                    <i data-lucide="sparkles" class="w-3 h-3 text-[#C48F3B] shrink-0"></i>
-                    ${subCount} 個小景點
-                  </span>
+                  ${
+                    childCount > 0
+                      ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EBF2EC] dark:bg-[#1D2D22] border border-[#C7DCCB]/80 dark:border-[#32523C] text-xs font-bold text-[#3E5C45] dark:text-[#9FD0AB] whitespace-nowrap">
+                          <i data-lucide="git-fork" class="w-3 h-3 shrink-0"></i>
+                          ${childCount} 個子景點
+                        </span>`
+                      : ''
+                  }
+                  ${
+                    subCount > 0
+                      ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-owl-softBg text-xs font-semibold text-owl-subtext whitespace-nowrap">
+                          <i data-lucide="sparkles" class="w-3 h-3 text-[#C48F3B] shrink-0"></i>
+                          ${subCount} 個小景點
+                        </span>`
+                      : ''
+                  }
                 </div>
               `
                   : ''

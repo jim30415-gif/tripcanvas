@@ -20,16 +20,36 @@ import {
 } from '../utils/format.js';
 import { flyToPoint } from '../map/mapInit.js';
 import { isCustomDialogOpen, showToast } from './dialog.js';
+import { isImageLightboxOpen, openImageLightbox } from './imageLightbox.js';
 import { setMobileTab } from './mobileNav.js';
 
 let editingPinContext = null;
 let onChangeCallback = null;
 let onDeletePinCallback = null;
+let onRequestPickChildPositionCallback = null;
 
 function buildCategoryOptionsHTML(selectedId = 'other') {
   return EXPENSE_CATEGORIES.map(
     (c) => `<option value="${c.id}" ${selectedId === c.id ? 'selected' : ''}>${c.emoji} ${c.label}</option>`
   ).join('');
+}
+
+function buildChildPresetOptionsHTML(selectedKey = '') {
+  const base = `<option value="" ${!selectedKey ? 'selected' : ''}>✨ 預設圓點</option>`;
+  const arts = Object.entries(PRESET_ARTWORKS)
+    .map(
+      ([key, art]) =>
+        `<option value="${escapeHTML(key)}" ${selectedKey === key ? 'selected' : ''}>${escapeHTML(art.name)}</option>`
+    )
+    .join('');
+  return base + arts;
+}
+
+function populateNewChildPresetSelect() {
+  const sel = document.getElementById('select-new-childspot-preset');
+  if (!sel || sel.dataset.populated === '1') return;
+  sel.innerHTML = buildChildPresetOptionsHTML('');
+  sel.dataset.populated = '1';
 }
 
 function renderCustomCategorySuggestions() {
@@ -77,14 +97,22 @@ function renderDetailImagePreview() {
   const img = editingPinContext?.draftImage;
 
   if (img) {
-    preview.innerHTML = renderImageContent(img, 'w-full h-full');
+    preview.innerHTML = `
+      ${renderImageContent(img, 'w-full h-full')}
+      <span class="pointer-events-none absolute bottom-1.5 right-1.5 w-6 h-6 rounded-full bg-owl-darkTop/80 text-white flex items-center justify-center shadow-sm opacity-85 group-hover:opacity-100 transition">
+        <i data-lucide="zoom-in" class="w-3.5 h-3.5"></i>
+      </span>
+    `;
     preview.classList.remove('border-dashed');
-    preview.classList.add('border-solid', 'border-owl-accentBorder');
+    preview.classList.add('border-solid', 'border-owl-accentBorder', 'cursor-zoom-in');
+    preview.setAttribute('title', '點擊查看完整圖案');
     removeBtn.classList.remove('hidden');
+    refreshIcons(preview);
   } else {
     preview.innerHTML = `<span class="text-xs text-owl-muted text-center px-2">尚未設定圖片</span>`;
     preview.classList.add('border-dashed');
-    preview.classList.remove('border-solid', 'border-owl-accentBorder');
+    preview.classList.remove('border-solid', 'border-owl-accentBorder', 'cursor-zoom-in');
+    preview.removeAttribute('title');
     removeBtn.classList.add('hidden');
   }
 }
@@ -116,6 +144,196 @@ function renderPresetGallery() {
       renderPresetGallery();
     });
   });
+}
+
+function renderDetailChildSpots() {
+  const listEl = document.getElementById('detail-childspots-list');
+  const countEl = document.getElementById('detail-childspots-count');
+  const spots = editingPinContext?.draftChildSpots || [];
+
+  if (countEl) {
+    countEl.textContent = `${spots.length} 個子景點`;
+  }
+  if (!listEl) return;
+
+  if (spots.length === 0) {
+    listEl.innerHTML = `<div class="text-xs sm:text-sm text-owl-muted text-center py-3 bg-owl-card rounded-xl border border-dashed border-owl-border">尚未新增子景點（新增後即成為母景點，地圖點擊可展開）</div>`;
+    return;
+  }
+
+  listEl.innerHTML = spots
+    .map((child, idx) => {
+      const presetKey = child.image?.type === 'preset' ? child.image.value : '';
+      const hasCustomPos = Boolean(child.customPosition && Number.isFinite(child.lat) && Number.isFinite(child.lng));
+      const posLabel = hasCustomPos
+        ? `📍 自訂 (${Number(child.lat).toFixed(4)}, ${Number(child.lng).toFixed(4)})`
+        : '預設旁側排列';
+
+      return `
+        <div class="childspot-row bg-owl-card border border-owl-cardBorder rounded-xl p-2.5 space-y-2" data-child-row-id="${escapeHTML(child.id)}">
+          <div class="flex items-center gap-2">
+            ${
+              child.image
+                ? `<button type="button" data-preview-child-idx="${idx}" title="點擊查看完整圖案" class="btn-preview-child-img w-9 h-9 rounded-lg overflow-hidden border border-owl-cardBorder bg-owl-canvas shrink-0 cursor-zoom-in">
+                    ${renderImageContent(child.image, 'w-full h-full')}
+                  </button>`
+                : `<span class="w-9 h-9 rounded-lg border border-dashed border-owl-border bg-owl-softBg/60 text-[#4F6F57] dark:text-[#9FD0AB] flex items-center justify-center shrink-0">
+                    <i data-lucide="sparkles" class="w-4 h-4"></i>
+                  </span>`
+            }
+            <input type="text" maxlength="80" data-child-idx="${idx}" data-field="name" aria-label="子景點名稱" value="${escapeHTML(child.name)}" placeholder="子景點名稱" class="childspot-input flex-1 min-w-0 bg-white dark:bg-owl-canvas px-2.5 py-1.5 rounded-lg border border-owl-border text-sm font-bold text-owl-text focus:outline-none focus:ring-2 focus:ring-owl-primary/35" />
+            <select data-child-idx="${idx}" data-field="preset" title="選擇子景點圖示" aria-label="子景點圖示" class="childspot-input bg-owl-softBg/70 hover:bg-owl-softBg px-2 py-1.5 rounded-lg border border-owl-border text-xs font-bold text-owl-text focus:outline-none shrink-0 max-w-[106px]">
+              ${buildChildPresetOptionsHTML(presetKey)}
+            </select>
+            <button type="button" data-del-child-idx="${idx}" aria-label="刪除此子景點" title="刪除此子景點" class="btn-del-childspot w-8 h-8 rounded-lg text-owl-muted hover:text-[#A65D57] dark:hover:text-[#E89B94] hover:bg-[#F9EDEC] dark:hover:bg-[#35201F] flex items-center justify-center shrink-0 transition">
+              <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+          </div>
+          <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
+            <input type="text" maxlength="200" data-child-idx="${idx}" data-field="notes" aria-label="子景點備註" value="${escapeHTML(child.notes || '')}" placeholder="簡短備註（選填）" class="childspot-input flex-1 min-w-[140px] bg-white dark:bg-owl-canvas px-2.5 py-1 rounded-lg border border-owl-border text-xs text-owl-text placeholder-owl-muted focus:outline-none focus:ring-2 focus:ring-owl-primary/30" />
+            <span class="text-[11px] font-bold px-2 py-1 rounded-lg border ${hasCustomPos ? 'bg-[#EBF2EC] dark:bg-[#1D2D22] border-[#C7DCCB] dark:border-[#32523C] text-[#3E5C45] dark:text-[#9FD0AB]' : 'bg-owl-softBg/70 border-owl-border text-owl-subtext'} shrink-0">
+              ${escapeHTML(posLabel)}
+            </span>
+            <button type="button" data-pick-child-idx="${idx}" class="btn-pick-child-pos inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-owl-canvas hover:bg-owl-softBg border border-owl-border text-xs font-bold text-owl-primaryDeep transition shrink-0">
+              <i data-lucide="map-pin" class="w-3 h-3"></i>
+              <span>${hasCustomPos ? '改位置' : '指定位置'}</span>
+            </button>
+            ${
+              hasCustomPos
+                ? `<button type="button" data-reset-child-idx="${idx}" title="恢復預設於母景點旁展開" class="btn-reset-child-pos inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold text-owl-muted hover:text-owl-text hover:bg-owl-softBg border border-owl-border transition shrink-0">
+                    <i data-lucide="rotate-ccw" class="w-3 h-3"></i>
+                    <span>重設</span>
+                  </button>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  refreshIcons(listEl);
+
+  listEl.querySelectorAll('.childspot-input').forEach((inp) => {
+    const evt = inp.tagName === 'SELECT' ? 'change' : 'input';
+    inp.addEventListener(evt, () => {
+      if (!editingPinContext) return;
+      const idx = Number(inp.dataset.childIdx);
+      const field = inp.dataset.field;
+      const child = editingPinContext.draftChildSpots[idx];
+      if (!child) return;
+      if (field === 'name') {
+        child.name = inp.value;
+      } else if (field === 'notes') {
+        child.notes = inp.value;
+      } else if (field === 'preset') {
+        const key = inp.value;
+        child.image = key ? { type: 'preset', value: key } : null;
+        renderDetailChildSpots();
+      }
+    });
+  });
+
+  listEl.querySelectorAll('.btn-preview-child-img').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.previewChildIdx);
+      const child = editingPinContext?.draftChildSpots?.[idx];
+      if (!child?.image) return;
+      openImageLightbox(child.image, { title: child.name || '子景點圖片' });
+    });
+  });
+
+  listEl.querySelectorAll('.btn-del-childspot').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!editingPinContext) return;
+      editingPinContext.draftChildSpots.splice(Number(btn.dataset.delChildIdx), 1);
+      renderDetailChildSpots();
+    });
+  });
+
+  listEl.querySelectorAll('.btn-reset-child-pos').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.resetChildIdx);
+      const child = editingPinContext?.draftChildSpots?.[idx];
+      if (!child) return;
+      delete child.customPosition;
+      delete child.lat;
+      delete child.lng;
+      renderDetailChildSpots();
+      showToast(`已將「${child.name}」恢復為預設展開排列`, 'info');
+    });
+  });
+
+  listEl.querySelectorAll('.btn-pick-child-pos').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.pickChildIdx);
+      const ctx = editingPinContext;
+      const child = ctx?.draftChildSpots?.[idx];
+      if (!ctx || !child || typeof onRequestPickChildPositionCallback !== 'function') return;
+
+      const state = getState();
+      const day = state.days.find((d) => d.id === ctx.dayId);
+      const pin = day?.pins.find((p) => p.id === ctx.pinId);
+      const modalEl = document.getElementById('modal-pin-detail');
+      modalEl?.classList.add('hidden');
+      if (window.innerWidth < 1024) setMobileTab('map');
+
+      onRequestPickChildPositionCallback({
+        dayId: ctx.dayId,
+        pinId: ctx.pinId,
+        childName: child.name || '子景點',
+        parentLat: ctx.draftLat ?? pin?.lat,
+        parentLng: ctx.draftLng ?? pin?.lng,
+        onPicked: (lat, lng) => {
+          if (editingPinContext !== ctx) return;
+          child.customPosition = true;
+          child.lat = Number(lat.toFixed(6));
+          child.lng = Number(lng.toFixed(6));
+          modalEl?.classList.remove('hidden');
+          renderDetailChildSpots();
+          document.getElementById('section-childspots')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          showToast(`已指定「${child.name}」彈開位置，請記得點「完成儲存」`, 'success');
+        },
+        onCancel: () => {
+          if (editingPinContext !== ctx) return;
+          modalEl?.classList.remove('hidden');
+        },
+      });
+    });
+  });
+}
+
+function addChildSpotFromInput() {
+  if (!editingPinContext) return;
+  const nameInp = document.getElementById('input-new-childspot-name');
+  const notesInp = document.getElementById('input-new-childspot-notes');
+  const presetSel = document.getElementById('select-new-childspot-preset');
+  const name = nameInp?.value?.trim() || '';
+  const notes = notesInp?.value?.trim() || '';
+  const presetKey = presetSel?.value || '';
+
+  if (!name) {
+    showToast('請輸入子景點名稱（例：生態水池、遊樂區）', 'error');
+    nameInp?.focus();
+    return;
+  }
+  if (editingPinContext.draftChildSpots.length >= 12) {
+    showToast('單一母景點最多可設定 12 個子景點', 'warn');
+    return;
+  }
+
+  editingPinContext.draftChildSpots.push({
+    id: uid('child'),
+    name: name.slice(0, 80),
+    notes: notes.slice(0, 600),
+    image: presetKey ? { type: 'preset', value: presetKey } : null,
+  });
+
+  if (nameInp) nameInp.value = '';
+  if (notesInp) notesInp.value = '';
+  if (presetSel) presetSel.value = '';
+  renderDetailChildSpots();
+  nameInp?.focus();
 }
 
 function updateSubSpotsSubtotalDisplay() {
@@ -323,7 +541,7 @@ function handleLocalImageUpload(file) {
     const img = new Image();
     img.onload = () => {
       if (!editingPinContext || editingPinContext !== ctx) return;
-      const maxDim = 320;
+      const maxDim = 720;
       let w = img.naturalWidth || img.width;
       let h = img.naturalHeight || img.height;
       if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
@@ -351,7 +569,7 @@ function handleLocalImageUpload(file) {
       ctx2d.fillStyle = '#FFFDF9';
       ctx2d.fillRect(0, 0, w, h);
       ctx2d.drawImage(img, 0, 0, w, h);
-      const compressed = canvas.toDataURL('image/jpeg', 0.76);
+      const compressed = canvas.toDataURL('image/jpeg', 0.78);
       editingPinContext.draftImage = { type: 'upload', value: compressed };
       document.getElementById('input-pin-image-url').value = '';
       renderDetailImagePreview();
@@ -366,7 +584,7 @@ function handleLocalImageUpload(file) {
   reader.readAsDataURL(file);
 }
 
-export function openPinDetailModal(dayId, pinId) {
+export function openPinDetailModal(dayId, pinId, { focusChildId = null } = {}) {
   const state = getState();
   const day = state.days.find((d) => d.id === dayId);
   const pinIdx = day?.pins.findIndex((p) => p.id === pinId);
@@ -380,10 +598,16 @@ export function openPinDetailModal(dayId, pinId) {
     userEditedName: false,
     draftImage: pin.image ? { ...pin.image } : null,
     draftSubSpots: (pin.subSpots || []).map((s) => ({ ...s })),
+    draftChildSpots: (pin.childSpots || []).map((c) => ({
+      ...c,
+      image: c.image ? { ...c.image } : null,
+    })),
     pickedCandidatePlaceId: null, // null = 未改動；'' = 手動改名清除舊 placeId；string = 選用新候選 placeId
     draftLat: null,
     draftLng: null,
   };
+
+  populateNewChildPresetSelect();
 
   const badge = document.getElementById('detail-pin-badge');
   badge.textContent = pinIdx + 1;
@@ -449,6 +673,13 @@ export function openPinDetailModal(dayId, pinId) {
   if (gmapsLink) {
     gmapsLink.href = buildGoogleMapsPlaceUrl(pin);
   }
+  const newChildName = document.getElementById('input-new-childspot-name');
+  const newChildNotes = document.getElementById('input-new-childspot-notes');
+  const newChildPreset = document.getElementById('select-new-childspot-preset');
+  if (newChildName) newChildName.value = '';
+  if (newChildNotes) newChildNotes.value = '';
+  if (newChildPreset) newChildPreset.value = '';
+
   document.getElementById('input-new-subspot-name').value = '';
   document.getElementById('input-new-subspot-cost').value = '';
   const newCatSel = document.getElementById('select-new-subspot-category');
@@ -470,11 +701,24 @@ export function openPinDetailModal(dayId, pinId) {
 
   renderDetailImagePreview();
   renderPresetGallery();
+  renderDetailChildSpots();
   renderDetailSubSpots();
 
   const modalEl = document.getElementById('modal-pin-detail');
   modalEl.classList.remove('hidden');
   refreshIcons(modalEl);
+
+  if (focusChildId) {
+    requestAnimationFrame(() => {
+      const targetRow = modalEl.querySelector(`.childspot-row[data-child-row-id="${CSS.escape(focusChildId)}"]`);
+      if (targetRow) {
+        targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        targetRow.querySelector('input[data-field="name"]')?.focus();
+      } else {
+        document.getElementById('section-childspots')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+  }
 }
 
 export function closePinDetailModal() {
@@ -500,6 +744,23 @@ function savePinDetail() {
   }
   pin.notes = document.getElementById('detail-pin-notes').value.trim();
   pin.image = sanitizePinImage(ctx.draftImage);
+  pin.childSpots = (ctx.draftChildSpots || [])
+    .filter((c) => typeof c?.name === 'string' && c.name.trim() !== '')
+    .slice(0, 12)
+    .map((c) => {
+      const cleaned = {
+        id: c.id || uid('child'),
+        name: c.name.trim().slice(0, 80),
+        notes: typeof c.notes === 'string' ? c.notes.trim().slice(0, 600) : '',
+        image: sanitizePinImage(c.image),
+      };
+      if (c.customPosition === true && Number.isFinite(Number(c.lat)) && Number.isFinite(Number(c.lng))) {
+        cleaned.customPosition = true;
+        cleaned.lat = Number(Number(c.lat).toFixed(6));
+        cleaned.lng = Number(Number(c.lng).toFixed(6));
+      }
+      return cleaned;
+    });
   pin.subSpots = ctx.draftSubSpots
     .filter((s) => s.name.trim() !== '')
     .map((s) => {
@@ -540,19 +801,23 @@ function savePinDetail() {
   saveState((msg) => showToast(msg, 'error'));
   closePinDetailModal();
   if (typeof onChangeCallback === 'function') onChangeCallback();
-  showToast('已儲存標點資訊與支出', 'success');
+  showToast('已儲存標點資訊與子景點設定', 'success');
 }
 
-export function bindPinModalEvents({ onStateChanged, onDeletePin }) {
+export function bindPinModalEvents({ onStateChanged, onDeletePin, onRequestPickChildPosition }) {
   onChangeCallback = onStateChanged;
   onDeletePinCallback = onDeletePin;
+  onRequestPickChildPositionCallback = onRequestPickChildPosition;
 
   const modalEl = document.getElementById('modal-pin-detail');
   modalEl?.addEventListener('click', (e) => {
     if (e.target === modalEl) closePinDetailModal();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && editingPinContext && !isCustomDialogOpen()) closePinDetailModal();
+    if (e.key === 'Escape' && editingPinContext && !isCustomDialogOpen() && !isImageLightboxOpen()) {
+      const modalVisible = !modalEl?.classList.contains('hidden');
+      if (modalVisible) closePinDetailModal();
+    }
   });
 
   document.getElementById('detail-pin-name')?.addEventListener('input', () => {
@@ -560,6 +825,22 @@ export function bindPinModalEvents({ onStateChanged, onDeletePin }) {
     editingPinContext.userEditedName = true;
     // 手動輸入新名稱時清除舊 placeId，避免 Google Maps 連結仍導向舊地標
     editingPinContext.pickedCandidatePlaceId = '';
+  });
+
+  const openDetailPreviewLightbox = () => {
+    if (!editingPinContext?.draftImage) return;
+    const title = document.getElementById('detail-pin-name')?.value?.trim() || '景點圖片';
+    openImageLightbox(editingPinContext.draftImage, { title });
+  };
+  const previewBox = document.getElementById('detail-image-preview');
+  previewBox?.addEventListener('click', openDetailPreviewLightbox);
+  previewBox?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (editingPinContext?.draftImage) {
+        e.preventDefault();
+        openDetailPreviewLightbox();
+      }
+    }
   });
 
   document.getElementById('btn-close-pin-detail').addEventListener('click', closePinDetailModal);
@@ -596,6 +877,17 @@ export function bindPinModalEvents({ onStateChanged, onDeletePin }) {
     renderPresetGallery();
     showToast('已套用圖片網址', 'success');
   });
+
+  // 子景點（母子節點）新增綁定
+  document.getElementById('btn-add-childspot')?.addEventListener('click', addChildSpotFromInput);
+  const submitChildOnEnter = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addChildSpotFromInput();
+    }
+  };
+  document.getElementById('input-new-childspot-name')?.addEventListener('keydown', submitChildOnEnter);
+  document.getElementById('input-new-childspot-notes')?.addEventListener('keydown', submitChildOnEnter);
 
   document.getElementById('btn-add-subspot').addEventListener('click', addSubSpotFromInput);
   document.getElementById('select-new-subspot-category')?.addEventListener('change', () => {

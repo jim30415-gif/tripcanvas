@@ -214,6 +214,8 @@ function isInteractiveMapTarget(target) {
   if (!el || typeof el.closest !== 'function') return false;
   return Boolean(
     el.closest('.custom-pin-icon') ||
+      el.closest('.child-spot-marker') ||
+      el.closest('#child-spot-pick-banner') ||
       el.closest('.route-pill-marker') ||
       el.closest('.basemap-poi-card') ||
       el.closest('.leaflet-control') ||

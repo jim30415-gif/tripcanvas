@@ -236,7 +236,7 @@
           </button>
         </div>
 
-        <!-- 右上角極簡控制鈕：夜間深色模式切換 ＋ 定位目前位置 -->
+        <!-- 右上角極簡控制鈕：夜間深色模式切換 ＋ 局部放大密集區 ＋ 定位目前位置 -->
         <div id="map-top-right-hud" class="absolute top-3 right-3 z-[450] flex items-center gap-2 transition-all duration-200">
           <button
             id="btn-toggle-theme"
@@ -248,8 +248,33 @@
           >
             <i id="icon-theme-toggle" data-lucide="moon" class="w-4 h-4"></i>
           </button>
+          <button
+            id="btn-focus-cluster"
+            type="button"
+            title="局部放大密集景點區（連點可輪流切換各密集區）"
+            aria-label="局部放大密集景點區"
+            class="bg-owl-panel/90 hover:bg-owl-softBg backdrop-blur-md border border-owl-border shadow-float rounded-2xl w-10 h-10 text-owl-text hover:text-owl-primaryDeep transition active:scale-95 flex items-center justify-center shrink-0"
+          >
+            <i data-lucide="scan-search" class="w-4 h-4"></i>
+          </button>
           <button id="btn-locate-user" type="button" title="定位我的位置" aria-label="定位我的位置" class="bg-owl-panel/90 hover:bg-owl-softBg backdrop-blur-md border border-owl-border shadow-float rounded-2xl w-10 h-10 text-owl-text hover:text-owl-primaryDeep transition active:scale-95 flex items-center justify-center shrink-0">
             <i data-lucide="crosshair" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <!-- 指定子景點自訂彈開位置時的頂部引導橫幅 -->
+        <div
+          id="child-spot-pick-banner"
+          class="hidden absolute top-16 left-1/2 -translate-x-1/2 z-[560] max-w-[calc(100%-24px)] px-4 py-2.5 rounded-2xl bg-owl-darkTop/95 text-owl-cream shadow-2xl border border-white/15 flex items-center gap-3"
+        >
+          <i data-lucide="map-pin" class="w-4 h-4 text-owl-gold shrink-0"></i>
+          <span id="child-spot-pick-text" class="text-xs sm:text-sm font-bold leading-snug">請點擊地圖指定子景點的彈開位置</span>
+          <button
+            id="btn-cancel-child-pick"
+            type="button"
+            class="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-extrabold text-white transition shrink-0"
+          >
+            取消
           </button>
         </div>
 
@@ -452,7 +477,7 @@
           </div>
 
           <div class="flex flex-col sm:flex-row items-center gap-3.5">
-            <div id="detail-image-preview" class="w-24 h-24 rounded-2xl border-2 border-dashed border-owl-border bg-white dark:bg-owl-canvas overflow-hidden flex items-center justify-center shrink-0 shadow-xs">
+            <div id="detail-image-preview" role="button" tabindex="0" title="點擊查看完整圖案" aria-label="點擊查看完整圖案" class="relative group w-24 h-24 rounded-2xl border-2 border-dashed border-owl-border bg-white dark:bg-owl-canvas overflow-hidden flex items-center justify-center shrink-0 shadow-xs">
               <span class="text-xs text-owl-muted text-center px-2">尚未設定圖片</span>
             </div>
 
@@ -483,6 +508,40 @@
             旅遊備註（營業時間、預約資訊、必吃筆記等）
           </label>
           <textarea id="detail-pin-notes" rows="3" placeholder="記錄開放時間、預約代號、拍照角度或美食推薦..." class="w-full px-3.5 py-2.5 rounded-xl border border-owl-border bg-white dark:bg-owl-canvas text-sm text-owl-text placeholder-owl-muted leading-relaxed focus:outline-none focus:ring-2 focus:ring-owl-primary/35 focus:border-owl-accentBorder resize-y"></textarea>
+        </div>
+
+        <!-- 子景點（母子節點：例：大型公園內的水池、遊樂區、觀景台；地圖點擊母景點時展開） -->
+        <div id="section-childspots" class="rounded-2xl border border-owl-cardBorder bg-owl-panel p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <label class="text-sm font-bold text-owl-text flex items-center gap-1.5">
+              <i data-lucide="git-fork" class="w-4 h-4 text-[#4F6F57] dark:text-[#9FD0AB]"></i>
+              子景點（母子節點）
+            </label>
+            <div id="detail-childspots-count" class="text-xs font-extrabold text-[#3E5C45] dark:text-[#9FD0AB] bg-[#EBF2EC] dark:bg-[#1D2D22] px-2.5 py-0.5 rounded-full border border-[#C7DCCB] dark:border-[#32523C]">
+              0 個子景點
+            </div>
+          </div>
+          <p class="text-xs text-owl-subtext leading-relaxed">
+            適合大型公園、園區或商場（如「水池」「遊樂區」「觀景台」）。新增後此標點會成為母景點，點擊地圖標點即會彈出展開；可維持預設排列，或點擊「指定位置」／直接在地圖拖曳設定彈開位置。
+          </p>
+
+          <div id="detail-childspots-list" class="space-y-2"></div>
+
+          <div class="flex flex-col gap-2 pt-2 border-t border-owl-border/70">
+            <div class="flex gap-2">
+              <select id="select-new-childspot-preset" title="選配子景點圖示（可選）" class="px-2.5 py-2 rounded-xl border border-owl-border bg-white dark:bg-owl-canvas text-xs sm:text-sm font-bold text-owl-text focus:outline-none focus:ring-2 focus:ring-owl-primary/35 shrink-0">
+                <option value="">✨ 預設圓點</option>
+              </select>
+              <input id="input-new-childspot-name" type="text" maxlength="80" placeholder="新增子景點（例：生態水池、兒童遊樂區）" class="flex-1 min-w-0 px-3 py-2 rounded-xl border border-owl-border bg-white dark:bg-owl-canvas text-sm text-owl-text placeholder-owl-muted focus:outline-none focus:ring-2 focus:ring-owl-primary/35" />
+            </div>
+            <div class="flex gap-2">
+              <input id="input-new-childspot-notes" type="text" maxlength="200" placeholder="簡短備註（選填，例：必拍落羽松、免費入園）" class="flex-1 min-w-0 px-3 py-2 rounded-xl border border-owl-border bg-white dark:bg-owl-canvas text-xs sm:text-sm text-owl-text placeholder-owl-muted focus:outline-none focus:ring-2 focus:ring-owl-primary/35" />
+              <button id="btn-add-childspot" type="button" class="px-4 py-2 rounded-xl bg-[#4F6F57] hover:bg-[#3F5B46] dark:bg-[#3B7DD8] dark:hover:bg-[#316BC0] text-white text-sm font-bold flex items-center gap-1 shrink-0 transition active:scale-95">
+                <i data-lucide="plus" class="w-4 h-4"></i>
+                新增子景點
+              </button>
+            </div>
+          </div>
         </div>
 
         <!-- 小景點與支出清單（含支出分類與多幣別自動換算） -->
@@ -923,6 +982,66 @@
       <div class="flex items-center justify-end gap-2 pt-1">
         <button id="dialog-btn-cancel" type="button" class="px-4 py-2 rounded-xl text-sm font-bold text-owl-subtext hover:bg-owl-softBg transition">取消</button>
         <button id="dialog-btn-confirm" type="button" class="px-4 py-2 rounded-xl text-sm font-bold text-white bg-owl-primary hover:bg-owl-primaryHover transition">確定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 彈窗 4：子景點快速預覽卡（點擊展開的子景點氣泡顯示） ==================== -->
+  <div id="modal-childspot-preview" role="dialog" aria-modal="true" aria-labelledby="childspot-preview-title" class="hidden fixed inset-0 z-[2950] bg-[#2B1F16]/45 dark:bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-owl-card w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl border border-owl-border overflow-hidden">
+      <div class="px-5 py-4 border-b border-owl-border/80 bg-owl-panel flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div id="childspot-preview-thumb" class="w-12 h-12 rounded-2xl border border-owl-cardBorder bg-owl-canvas overflow-hidden flex items-center justify-center shrink-0 shadow-xs"></div>
+          <div class="min-w-0">
+            <div id="childspot-preview-parent" class="text-xs font-bold text-owl-subtext truncate">母景點</div>
+            <h3 id="childspot-preview-title" class="text-base font-extrabold text-owl-text truncate">子景點名稱</h3>
+          </div>
+        </div>
+        <button id="btn-close-childspot-preview" type="button" aria-label="關閉子景點預覽" class="w-9 h-9 rounded-full hover:bg-owl-softBg flex items-center justify-center text-owl-subtext transition shrink-0">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+      <div class="p-5 space-y-3.5">
+        <p id="childspot-preview-notes" class="text-sm text-owl-text leading-relaxed whitespace-pre-wrap"></p>
+        <div id="childspot-preview-pos-badge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-owl-softBg border border-owl-border text-xs font-bold text-owl-subtext"></div>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-owl-border/70">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="btn-childspot-preview-reset-pos" type="button" class="hidden inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-owl-subtext hover:bg-owl-softBg border border-owl-border bg-white dark:bg-owl-card transition">
+              <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+              恢復預設排列
+            </button>
+            <a id="btn-childspot-preview-gmaps" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold text-[#3E5C45] dark:text-[#9FD0AB] bg-[#EBF2EC] dark:bg-[#1D2D22] hover:bg-[#DDEAE0] dark:hover:bg-[#263C2D] border border-[#C2D8C7] dark:border-[#32523C] transition">
+              <i data-lucide="navigation" class="w-3.5 h-3.5"></i>
+              Google Maps ↗
+            </a>
+          </div>
+          <button id="btn-childspot-preview-edit" type="button" class="px-4 py-2 rounded-xl bg-owl-primary hover:bg-owl-primaryHover text-white text-xs sm:text-sm font-bold shadow-xs transition active:scale-95 ml-auto">
+            編輯子景點
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 彈窗 5：景點完整圖案／大圖檢視 Lightbox（z-index: 3500，可覆蓋在標點編輯視窗上方） ==================== -->
+  <div id="modal-image-lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" class="image-lightbox-modal hidden fixed inset-0 z-[3500] flex items-center justify-center p-4 sm:p-6">
+    <div id="lightbox-backdrop-zone" class="image-lightbox-stage relative flex flex-col items-center max-w-[94vw] sm:max-w-[82vw] max-h-[90dvh]">
+      <div class="image-lightbox-card relative rounded-3xl bg-owl-card border border-owl-border shadow-2xl overflow-hidden flex flex-col items-center">
+        <button id="btn-close-image-lightbox" type="button" aria-label="關閉完整圖案預覽" title="關閉 (Esc)" class="absolute top-3 right-3 z-10 w-9 h-9 rounded-full bg-owl-darkTop/80 hover:bg-owl-darkTop text-white flex items-center justify-center shadow-lg transition active:scale-90">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+        <div class="p-4 sm:p-6 bg-owl-canvas/90 flex items-center justify-center min-w-[260px] min-h-[220px] max-w-[90vw] max-h-[72dvh]">
+          <img id="lightbox-image" src="" alt="景點完整圖案" referrerpolicy="no-referrer" class="max-w-full max-h-[66dvh] rounded-2xl object-contain shadow-md select-none" />
+        </div>
+        <div class="w-full px-4 sm:px-5 py-3 border-t border-owl-border/80 bg-owl-panel flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h3 id="lightbox-title" class="text-sm sm:text-base font-extrabold text-owl-text truncate">景點圖片</h3>
+            <p id="lightbox-subtitle" class="text-xs text-owl-subtext truncate">完整圖案檢視</p>
+          </div>
+          <button id="btn-lightbox-edit" type="button" class="hidden px-3.5 py-1.5 rounded-xl bg-owl-primary hover:bg-owl-primaryHover text-white text-xs font-bold shrink-0 transition active:scale-95">
+            編輯景點
+          </button>
+        </div>
       </div>
     </div>
   </div>

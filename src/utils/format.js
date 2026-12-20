@@ -20,8 +20,10 @@ import {
   Eye,
   EyeOff,
   FileJson,
+  Focus,
   Folder,
   FolderPlus,
+  GitFork,
   GripHorizontal,
   GripVertical,
   HardDrive,
@@ -32,6 +34,7 @@ import {
   Layers,
   ListOrdered,
   Loader2,
+  LockOpen,
   LogIn,
   LogOut,
   Map,
@@ -46,6 +49,8 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  RotateCcw,
+  ScanSearch,
   Search,
   Settings,
   ShieldAlert,
@@ -57,6 +62,7 @@ import {
   UploadCloud,
   WifiOff,
   X,
+  ZoomIn,
 } from 'lucide';
 import { PRESET_ARTWORKS } from '../config/presets.js';
 
@@ -81,8 +87,10 @@ const APP_ICONS = {
   Eye,
   EyeOff,
   FileJson,
+  Focus,
   Folder,
   FolderPlus,
+  GitFork,
   GripHorizontal,
   GripVertical,
   HardDrive,
@@ -93,6 +101,7 @@ const APP_ICONS = {
   Layers,
   ListOrdered,
   Loader2,
+  LockOpen,
   LogIn,
   LogOut,
   Map,
@@ -107,6 +116,8 @@ const APP_ICONS = {
   Plus,
   Printer,
   RefreshCw,
+  RotateCcw,
+  ScanSearch,
   Search,
   Settings,
   ShieldAlert,
@@ -118,6 +129,7 @@ const APP_ICONS = {
   UploadCloud,
   WifiOff,
   X,
+  ZoomIn,
 };
 
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
@@ -267,6 +279,15 @@ export function formatDistanceMetersZh(meters) {
   if (!Number.isFinite(m) || m <= 0) return '';
   if (m < 1000) return `${m} 公尺`;
   return `${(m / 1000).toFixed(1)} 公里`;
+}
+
+export function getPinImageSrc(imgObj) {
+  const safeImg = sanitizePinImage(imgObj);
+  if (!safeImg) return '';
+  if (safeImg.type === 'preset') {
+    return getPresetDataUri(safeImg.value);
+  }
+  return safeImg.value;
 }
 
 export function renderImageContent(imgObj, sizeClass = 'w-full h-full') {

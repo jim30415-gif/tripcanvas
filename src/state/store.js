@@ -235,8 +235,31 @@ function normalizeDay(day, index) {
                     sub.originalCurrency = s.originalCurrency.trim().toUpperCase().slice(0, 8);
                     sub.originalAmount = Number(s.originalAmount);
                   }
-                  return sub;
-                })
+                    return sub;
+                  })
+              : [],
+            childSpots: Array.isArray(pin?.childSpots)
+              ? pin.childSpots
+                  .filter((c) => c && typeof c.name === 'string' && c.name.trim())
+                  .slice(0, 12)
+                  .map((c, cIdx) => {
+                    const child = {
+                      id: sanitizeSafeId(c?.id, `child_${pIdx}_${cIdx}`),
+                      name: c.name.trim().slice(0, 80),
+                      notes: typeof c?.notes === 'string' ? c.notes.slice(0, 600) : '',
+                      image: sanitizePinImage(c?.image),
+                    };
+                    if (
+                      c?.customPosition === true &&
+                      Number.isFinite(Number(c?.lat)) &&
+                      Number.isFinite(Number(c?.lng))
+                    ) {
+                      child.customPosition = true;
+                      child.lat = clampCoord(c.lat, -90, 90, clampCoord(pin?.lat, -90, 90, 25.033));
+                      child.lng = clampCoord(c.lng, -180, 180, clampCoord(pin?.lng, -180, 180, 121.5654));
+                    }
+                    return child;
+                  })
               : [],
             transportToNext: normalizeTransport(pin?.transportToNext),
           };

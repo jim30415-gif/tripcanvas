@@ -2,7 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { buildPinMarkerHtml, groupColocatedVisiblePins } from '../src/map/pinRenderer.js';
+import {
+  buildChildSpotMarkerHtml,
+  buildPinMarkerHtml,
+  computeDefaultChildOffsets,
+  groupColocatedVisiblePins,
+} from '../src/map/pinRenderer.js';
+import { normalizeState } from '../src/state/store.js';
 
 function makeDay(id, name, color, pins, visible = true) {
   return { id, name, color, visible, pins };
@@ -167,4 +173,107 @@ test('leftPanel places reorder drag-handle on the far right and disables mobile 
     /const canDragFromHere = startedOnHandle \|\| e\.pointerType === 'mouse';/,
     'touch drag on mobile must only initiate from .drag-handle'
   );
+});
+
+test('computeDefaultChildOffsets fans 3 child spots cleanly in a balanced crown with diminishing stagger', () => {
+  const three = computeDefaultChildOffsets(3);
+  assert.equal(three.length, 3);
+  assert.ok(three[0].dx < 0 && three[1].dx === 0 && three[2].dx > 0, '3 children should fan left, center, right');
+  assert.ok(three.every((o) => o.dy < -60), 'all 3 children should sit cleanly above parent label');
+  const gap1 = three[1].delayMs - three[0].delayMs;
+  const gap2 = three[2].delayMs - three[1].delayMs;
+  assert.ok(gap1 > 0 && gap2 > 0 && gap2 <= gap1, 'stagger should be positive and diminishing');
+
+  const seven = computeDefaultChildOffsets(7);
+  assert.equal(seven.length, 7);
+  assert.ok(seven.every((o) => o.delayMs <= 145), 'stagger delays must stay within UI responsiveness budget');
+});
+
+test('mother pin aggregates childSpots, renders mother badge and unlock action bar with full-image trigger', () => {
+  const parkDay = makeDay('day-1', 'Day 1', '#4F6F57', [
+    makePin('p-park', '大安森林公園', 25.0297, 121.5356, {
+      image: { type: 'preset', value: 'lake' },
+      childSpots: [
+        { id: 'c1', name: '生態水池', notes: '白鷺鷥與落羽松', image: { type: 'preset', value: 'lake' } },
+        { id: 'c2', name: '兒童遊樂區', notes: '大型溜滑梯', image: null },
+        {
+          id: 'c3',
+          name: '觀景台<北側>',
+          notes: '',
+          image: { type: 'preset', value: 'observatory' },
+          customPosition: true,
+          lat: 25.0312,
+          lng: 121.5364,
+        },
+      ],
+    }),
+  ]);
+
+  const [group] = groupColocatedVisiblePins([parkDay], 'day-1');
+  assert.equal(group.hasChildren, true);
+  assert.equal(group.childEntries.length, 3);
+
+  const lockedHtml = buildPinMarkerHtml(group, { unlocked: false });
+  assert.match(lockedHtml, /pin-is-mother/);
+  assert.match(lockedHtml, /pin-mother-badge[\s\S]*3/);
+  assert.doesNotMatch(lockedHtml, /pin-unlocked/);
+
+  const unlockedHtml = buildPinMarkerHtml(group, { unlocked: true, justUnlocked: true });
+  assert.match(unlockedHtml, /pin-unlocked/);
+  assert.match(unlockedHtml, /pin-just-unlocked/);
+  assert.match(unlockedHtml, /btn-pin-edit/);
+  assert.match(unlockedHtml, /btn-pin-view-image/);
+  assert.match(unlockedHtml, /btn-pin-collapse/);
+
+  const childHtml = buildChildSpotMarkerHtml(group.childEntries[2], { delayMs: 60, fromX: -12, fromY: 16 });
+  assert.match(childHtml, /觀景台&lt;北側&gt;/, 'child spot name must be HTML-escaped');
+  assert.match(childHtml, /btn-child-view-image/);
+  assert.match(childHtml, /📍 自訂位置/);
+});
+
+test('normalizeState sanitizes and persists pin.childSpots with custom coordinates and safe images', () => {
+  const normalized = normalizeState({
+    activeDayId: 'd1',
+    days: [
+      {
+        id: 'd1',
+        name: 'Day 1',
+        color: '#9A7B5C',
+        visible: true,
+        pins: [
+          {
+            id: 'p1',
+            name: '大安森林公園',
+            lat: 25.0297,
+            lng: 121.5356,
+            childSpots: [
+              { id: 'c1', name: '  生態水池  ', notes: '水鳥區', image: { type: 'preset', value: 'lake' } },
+              {
+                id: 'c2',
+                name: '兒童遊戲區',
+                notes: '',
+                image: { type: 'url', value: 'javascript:alert(1)' },
+                customPosition: true,
+                lat: 25.031,
+                lng: 121.536,
+              },
+              { id: 'c3', name: '   ' }, // empty name filtered out
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const children = normalized.days[0].pins[0].childSpots;
+  assert.equal(children.length, 2);
+  assert.equal(children[0].name, '生態水池');
+  assert.deepEqual(children[0].image, { type: 'preset', value: 'lake' });
+  assert.equal(children[0].customPosition, undefined);
+
+  assert.equal(children[1].name, '兒童遊戲區');
+  assert.equal(children[1].image, null, 'unsafe javascript: image URL must be stripped');
+  assert.equal(children[1].customPosition, true);
+  assert.equal(children[1].lat, 25.031);
+  assert.equal(children[1].lng, 121.536);
 });
