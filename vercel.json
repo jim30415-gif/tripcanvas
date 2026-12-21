@@ -2,6 +2,9 @@
   "functions": {
     "api/routes.js": {
       "maxDuration": 30
+    },
+    "api/drive.js": {
+      "maxDuration": 30
     }
   },
   "headers": [

@@ -10,6 +10,9 @@ import { mergeWorkspaces } from '../state/workspaceMerge.js';
 const PUSH_DEBOUNCE_MS = 1400;
 const KEEPALIVE_MAX_BYTES = 60_000;
 const VISIBLE_RESYNC_COOLDOWN_MS = 15_000;
+const SINGLE_SHOT_PUSH_MAX_BYTES = 2.5 * 1024 * 1024;
+const DEFAULT_DRIVE_CHUNK_BYTES = 6 * 256 * 1024; // 1.5 MiB（Google Drive 256 KiB 對齊）
+const CHUNK_TIMEOUT_MS = 25_000;
 
 const syncState = {
   configured: false,
@@ -100,9 +103,212 @@ async function fetchDriveJson(url, options = {}, timeoutMs = 15_000) {
   }
 }
 
-function getUtf8ByteLength(str) {
-  if (typeof Blob !== 'undefined') return new Blob([str]).size;
-  return str.length * 2;
+export function encodeUtf8Bytes(str) {
+  return new TextEncoder().encode(String(str || ''));
+}
+
+export function bytesToBase64(bytes) {
+  const SLICE = 0x8000;
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += SLICE) {
+    parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + SLICE)));
+  }
+  return btoa(parts.join(''));
+}
+
+export function base64ToBytes(b64) {
+  const bin = atob(String(b64 || ''));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+/**
+ * 透過 Google Drive 分段續傳協議上傳 > 2.5 MB 工作區（最高支援 25 MB，突破 Vercel 4.5 MB 上限）
+ */
+async function uploadWorkspaceChunked(workspaceBytes, { expectedModifiedTime = null, startEpoch } = {}) {
+  const initResp = await fetchDriveJson(
+    '/api/drive?action=push-init',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        totalBytes: workspaceBytes.byteLength,
+        ...(expectedModifiedTime ? { expectedModifiedTime } : {}),
+      }),
+    },
+    18_000
+  );
+
+  if (authEpoch !== startEpoch) return { aborted: true };
+  if (!initResp.res.ok || initResp.data?.status !== 'ok' || !initResp.data?.uploadSessionToken) {
+    return initResp;
+  }
+
+  const uploadSessionToken = initResp.data.uploadSessionToken;
+  const chunkSize = Number(initResp.data.chunkSize) || DEFAULT_DRIVE_CHUNK_BYTES;
+  const totalBytes = workspaceBytes.byteLength;
+
+  let offset = 0;
+  let lastResp = initResp;
+
+  while (offset < totalBytes) {
+    if (authEpoch !== startEpoch) return { aborted: true };
+    const endExclusive = Math.min(offset + chunkSize, totalBytes);
+    const slice = workspaceBytes.subarray(offset, endExclusive);
+    const chunkResp = await fetchDriveJson(
+      '/api/drive?action=push-chunk',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uploadSessionToken,
+          start: offset,
+          chunkBase64: bytesToBase64(slice),
+        }),
+      },
+      CHUNK_TIMEOUT_MS
+    );
+
+    if (authEpoch !== startEpoch) return { aborted: true };
+    lastResp = chunkResp;
+
+    const isFinal = endExclusive >= totalBytes;
+    if (!chunkResp.res.ok) {
+      return chunkResp;
+    }
+    if (isFinal) {
+      return chunkResp;
+    }
+    if (chunkResp.data?.status !== 'chunk_ok') {
+      return chunkResp;
+    }
+    offset = endExclusive;
+  }
+
+  return lastResp;
+}
+
+/**
+ * 統一上傳工作區至 Google Drive：
+ * - <= 2.5 MB 走單次快速上傳（支援 pagehide keepalive）
+ * - > 2.5 MB（或單次遇 413）自動改採 1.5 MiB 分段續傳，突破 Vercel 4.5 MB 上限（最高 25 MB）
+ */
+async function uploadWorkspaceToDrive({
+  workspace,
+  expectedModifiedTime = null,
+  keepalive = false,
+  isPageHide = false,
+  startEpoch,
+} = {}) {
+  const workspaceJson = JSON.stringify(workspace);
+  const workspaceBytes = encodeUtf8Bytes(workspaceJson);
+  const byteLen = workspaceBytes.byteLength;
+
+  // pagehide 時若體積超過瀏覽器 64 KiB keepalive 限制，避免拋 TypeError 改由下次開啟自動續傳
+  if (isPageHide && keepalive && byteLen > KEEPALIVE_MAX_BYTES) {
+    return { deferredPageHide: true };
+  }
+
+  if (byteLen <= SINGLE_SHOT_PUSH_MAX_BYTES) {
+    const payload = JSON.stringify({
+      workspace,
+      ...(expectedModifiedTime ? { expectedModifiedTime } : {}),
+    });
+    const payloadBytes = encodeUtf8Bytes(payload).byteLength;
+    const canKeepalive = keepalive && payloadBytes <= KEEPALIVE_MAX_BYTES;
+    if (isPageHide && keepalive && !canKeepalive) {
+      return { deferredPageHide: true };
+    }
+
+    const singleResp = await fetchDriveJson(
+      '/api/drive?action=push',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: canKeepalive,
+      },
+      18_000
+    );
+
+    if (authEpoch !== startEpoch) return { aborted: true };
+    if (singleResp.res.status !== 413) {
+      return singleResp;
+    }
+    // 若意外遇到單次 413（例如接近 Vercel 邊界），無縫降級改走分段續傳
+  }
+
+  return uploadWorkspaceChunked(workspaceBytes, { expectedModifiedTime, startEpoch });
+}
+
+/**
+ * 統一下載雲端工作區：若雲端檔案 > 2.8 MB，自動以 Range 分段組裝完整 UTF-8 JSON（最高支援 25 MB）
+ */
+async function pullWorkspaceFromDrive(startEpoch) {
+  const pullResp = await fetchDriveJson('/api/drive?action=pull', { method: 'GET' }, 18_000);
+  if (authEpoch !== startEpoch) return { aborted: true };
+  if (!pullResp.res.ok || !pullResp.data?.exists || !pullResp.data?.chunked) {
+    return pullResp;
+  }
+
+  const fileId = pullResp.data.file?.id;
+  const totalBytes = Number(pullResp.data.totalBytes);
+  const chunkSize = Number(pullResp.data.chunkSize) || DEFAULT_DRIVE_CHUNK_BYTES;
+  if (!fileId || !Number.isFinite(totalBytes) || totalBytes <= 0) {
+    return pullResp;
+  }
+
+  const assembled = new Uint8Array(totalBytes);
+  let offset = 0;
+
+  while (offset < totalBytes) {
+    if (authEpoch !== startEpoch) return { aborted: true };
+    const end = Math.min(offset + chunkSize - 1, totalBytes - 1);
+    const params = new URLSearchParams({
+      action: 'pull-chunk',
+      fileId,
+      start: String(offset),
+      end: String(end),
+    });
+    const chunkResp = await fetchDriveJson(`/api/drive?${params.toString()}`, { method: 'GET' }, CHUNK_TIMEOUT_MS);
+    if (authEpoch !== startEpoch) return { aborted: true };
+    if (!chunkResp.res.ok || chunkResp.data?.status !== 'ok' || typeof chunkResp.data?.chunkBase64 !== 'string') {
+      return chunkResp;
+    }
+    const piece = base64ToBytes(chunkResp.data.chunkBase64);
+    if (piece.length === 0) {
+      break;
+    }
+    const writableLen = Math.min(piece.length, totalBytes - offset);
+    assembled.set(piece.subarray(0, writableLen), offset);
+    offset += writableLen;
+  }
+
+  try {
+    const fullText = new TextDecoder('utf-8').decode(assembled.subarray(0, offset));
+    const parsedWorkspace = JSON.parse(fullText);
+    return {
+      res: pullResp.res,
+      data: {
+        ...pullResp.data,
+        chunked: false,
+        workspace: parsedWorkspace,
+      },
+    };
+  } catch {
+    return {
+      res: pullResp.res,
+      data: {
+        ...pullResp.data,
+        status: 'corrupted_file',
+        workspace: null,
+        message: '雲端同步檔內容異常，已暫停自動覆寫以保護資料，請先檢視或備份本機行程後手動同步。',
+      },
+    };
+  }
 }
 
 async function pushWorkspaceOnce({ silent = true, keepalive = false, isPageHide = false } = {}) {
@@ -131,30 +337,21 @@ async function pushWorkspaceOnce({ silent = true, keepalive = false, isPageHide 
   let triggerConflictMerge = false;
 
   try {
-    const payload = JSON.stringify({
+    const uploadResult = await uploadWorkspaceToDrive({
       workspace: getWorkspace(),
-      ...(lastKnownModifiedTime ? { expectedModifiedTime: lastKnownModifiedTime } : {}),
+      expectedModifiedTime: lastKnownModifiedTime,
+      keepalive,
+      isPageHide,
+      startEpoch,
     });
-    const byteLen = getUtf8ByteLength(payload);
-    const canKeepalive = keepalive && byteLen <= KEEPALIVE_MAX_BYTES;
-    // pagehide 時若體積超過瀏覽器 64 KiB keepalive 限制，避免拋 TypeError 改由下次開啟自動續傳
-    if (isPageHide && keepalive && !canKeepalive) {
+
+    if (uploadResult.aborted || authEpoch !== startEpoch) return false;
+    if (uploadResult.deferredPageHide) {
       updateState({ status: 'pending', hasPendingChanges: true });
       return false;
     }
 
-    const { res, data } = await fetchDriveJson(
-      '/api/drive?action=push',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: payload,
-        keepalive: canKeepalive,
-      },
-      15_000
-    );
-
-    if (authEpoch !== startEpoch) return false;
+    const { res, data } = uploadResult;
 
     if (res.status === 401 && data?.status === 'auth_expired') {
       authEpoch++;
@@ -267,8 +464,9 @@ export async function syncWithGoogleDrive({ isManual = false, isPostLogin = fals
   updateState({ status: 'syncing', lastError: '' });
 
   try {
-    const { res, data } = await fetchDriveJson('/api/drive?action=pull', { method: 'GET' }, 15_000);
-    if (authEpoch !== startEpoch) return false;
+    const pullResult = await pullWorkspaceFromDrive(startEpoch);
+    if (pullResult.aborted || authEpoch !== startEpoch) return false;
+    const { res, data } = pullResult;
 
     if (res.status === 401) {
       const expired = data?.status === 'auth_expired';
@@ -336,20 +534,13 @@ export async function syncWithGoogleDrive({ isManual = false, isPostLogin = fals
     let finalSyncedAt = data?.file?.modifiedTime || new Date().toISOString();
 
     if (pushNeeded) {
-      const pushResp = await fetchDriveJson(
-        '/api/drive?action=push',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            workspace: getWorkspace(),
-            ...(lastKnownModifiedTime ? { expectedModifiedTime: lastKnownModifiedTime } : {}),
-          }),
-        },
-        15_000
-      );
+      const pushResp = await uploadWorkspaceToDrive({
+        workspace: getWorkspace(),
+        expectedModifiedTime: lastKnownModifiedTime,
+        startEpoch,
+      });
 
-      if (authEpoch !== startEpoch) return false;
+      if (pushResp.aborted || authEpoch !== startEpoch) return false;
 
       if (pushResp.res.status === 401 && pushResp.data?.status === 'auth_expired') {
         authEpoch++;

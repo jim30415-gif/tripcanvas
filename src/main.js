@@ -4,6 +4,7 @@ import { DAY_COLORS } from './config/constants.js';
 import {
   getState,
   getActiveTrip,
+  getWorkspace,
   saveState,
   setGlobalQuotaErrorHandler,
   hydrateFromIndexedDBIfNeeded,
@@ -60,6 +61,7 @@ import { isCustomDialogOpen, openCustomDialog, showToast } from './ui/dialog.js'
 import { bindImageLightboxEvents, isImageLightboxOpen, openImageLightbox } from './ui/imageLightbox.js';
 import { findDensePinClusters } from './utils/clusterZoom.js';
 import { buildGoogleMapsPlaceUrl } from './utils/geo.js';
+import { slimWorkspaceUploadedImages } from './utils/imageOptimizer.js';
 import {
   bindGlobalImageFallback,
   refreshIcons,
@@ -68,7 +70,7 @@ import {
   uid,
 } from './utils/format.js';
 
-const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024;
 
 let isLeftCollapsed = false;
 let isRightCollapsed = false;
@@ -912,7 +914,7 @@ function exportJSON() {
 function importJSON(file) {
   if (!file) return;
   if (file.size > MAX_IMPORT_FILE_BYTES) {
-    showToast('匯入檔案超過 5 MB 上限，請確認為漫旅匯出的 JSON 檔', 'error');
+    showToast('匯入檔案超過 25 MB 上限，請確認為漫旅匯出的 JSON 檔', 'error');
     return;
   }
   const reader = new FileReader();
@@ -937,6 +939,7 @@ function importJSON(file) {
         triggerBackgroundResolve(true);
         fitMapToVisiblePins(true);
         showToast(`已從完整備份檔匯入 ${parsed.workspace.trips.length} 個旅遊計畫（原計畫皆已保留）`, 'success');
+        void runAutoWorkspaceImageSlimming({ markEdited: true, skipCloudSync: false });
         return;
       }
 
@@ -947,6 +950,7 @@ function importJSON(file) {
       triggerBackgroundResolve(true);
       fitMapToVisiblePins(true);
       showToast(`已匯入為新旅遊計畫「${created.name}」（原計畫皆已保留）`, 'success');
+      void runAutoWorkspaceImageSlimming({ markEdited: true, skipCloudSync: false });
     } catch {
       showToast('匯入失敗：請確認選擇正確的 JSON 行程檔', 'error');
     }
@@ -1079,6 +1083,34 @@ function bindGlobalEvents() {
   window.addEventListener('blur', flushDeferredDragRender);
 }
 
+let imageSlimmingInProgress = false;
+
+async function runAutoWorkspaceImageSlimming({ markEdited = false, skipCloudSync = false } = {}) {
+  if (imageSlimmingInProgress) return { changedCount: 0, savedBytes: 0 };
+  const ws = getWorkspace();
+  if (!ws || ws.isPristineDemo) return { changedCount: 0, savedBytes: 0 };
+
+  imageSlimmingInProgress = true;
+  try {
+    const res = await slimWorkspaceUploadedImages(ws);
+    if (res.changedCount > 0) {
+      saveState((msg) => showToast(msg, 'error'), { markEdited, skipCloudSync });
+      renderAll();
+      const savedText =
+        res.savedBytes >= 1024 * 1024
+          ? `${(res.savedBytes / (1024 * 1024)).toFixed(1)} MB`
+          : `${Math.max(1, Math.round(res.savedBytes / 1024))} KB`;
+      showToast(`已自動幫 ${res.changedCount} 張行程照片無痛瘦身（節省約 ${savedText}）`, 'success');
+    }
+    return res;
+  } catch (err) {
+    console.warn('[TripCanvas] auto image slimming warning:', err);
+    return { changedCount: 0, savedBytes: 0 };
+  } finally {
+    imageSlimmingInProgress = false;
+  }
+}
+
 async function hydratePersistedWorkspace() {
   try {
     const restoredFromIdb = await hydrateFromIndexedDBIfNeeded();
@@ -1088,17 +1120,29 @@ async function hydratePersistedWorkspace() {
       fitMapToVisiblePins(true);
     }
 
+    // 先把本機既有的大型舊照片無痛瘦身（不竄改 updatedAt，避免誤覆蓋他裝置較新的雲端修改）
+    const preSyncSlim = await runAutoWorkspaceImageSlimming({ markEdited: false, skipCloudSync: true });
+    let cloudUpdatedDuringInit = false;
+
     await initDriveSync({
       onWorkspaceUpdated: (shouldRefit) => {
+        cloudUpdatedDuringInit = true;
         renderAll();
         renderTripsDrawer();
         if (shouldRefit) {
           triggerBackgroundResolve(true);
           fitMapToVisiblePins(true);
         }
+        // 若從雲端拉回來的行程仍含未壓縮的舊圖，自動補做一次瘦身並回寫雲端
+        void runAutoWorkspaceImageSlimming({ markEdited: true, skipCloudSync: false });
       },
       onToast: (msg, type) => showToast(msg, type),
     });
+
+    // 若本機在同步前剛完成照片瘦身且雲端未比本機新，將瘦身後版本同步回雲端
+    if (preSyncSlim.changedCount > 0 && !cloudUpdatedDuringInit) {
+      saveState((msg) => showToast(msg, 'error'), { markEdited: true, skipCloudSync: false });
+    }
   } catch (err) {
     console.warn('[TripCanvas] hydratePersistedWorkspace warning:', err);
   } finally {

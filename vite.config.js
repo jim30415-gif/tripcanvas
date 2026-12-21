@@ -18,7 +18,10 @@ import {
   handleDriveLogin,
   handleDriveLogout,
   handleDrivePull,
+  handleDrivePullChunk,
   handleDrivePush,
+  handleDrivePushChunk,
+  handleDrivePushInit,
   handleDriveStatus,
 } from './server/driveHandler.js';
 
@@ -120,6 +123,21 @@ function createRoutesApiPlugin(env) {
             sendDriveResult(res, await handleDrivePull({ headers: req.headers, env }));
             return;
           }
+          if (action === 'pull-chunk') {
+            sendDriveResult(
+              res,
+              await handleDrivePullChunk({
+                query: {
+                  fileId: parsedUrl.searchParams.get('fileId') || '',
+                  start: parsedUrl.searchParams.get('start') || '',
+                  end: parsedUrl.searchParams.get('end') || '',
+                },
+                headers: req.headers,
+                env,
+              })
+            );
+            return;
+          }
           sendDriveResult(res, handleDriveStatus({ headers: req.headers, env }));
           return;
         }
@@ -133,17 +151,23 @@ function createRoutesApiPlugin(env) {
           sendDriveResult(res, handleDriveLogout({ headers: req.headers }));
           return;
         }
-        if (action === 'push') {
+        if (action === 'push' || action === 'push-init' || action === 'push-chunk') {
           try {
             const body = await readJsonBody(req, 4 * 1024 * 1024);
-            sendDriveResult(res, await handleDrivePush({ body, headers: req.headers, env }));
+            const result =
+              action === 'push-init'
+                ? await handleDrivePushInit({ body, headers: req.headers, env })
+                : action === 'push-chunk'
+                  ? await handleDrivePushChunk({ body, headers: req.headers, env })
+                  : await handleDrivePush({ body, headers: req.headers, env });
+            sendDriveResult(res, result);
           } catch (err) {
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
             res.statusCode = err?.message === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
             res.end(
               JSON.stringify({
                 error: err?.message === 'PAYLOAD_TOO_LARGE' ? 'PAYLOAD_TOO_LARGE' : 'INVALID_JSON',
-                message: err?.message === 'PAYLOAD_TOO_LARGE' ? '行程內容過大，請減少照片後重試' : '無法解析 JSON 請求內容',
+                message: err?.message === 'PAYLOAD_TOO_LARGE' ? '分段請求超過單次上限，請重試' : '無法解析 JSON 請求內容',
               })
             );
           }

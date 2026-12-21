@@ -9,18 +9,32 @@ import {
   serializeCookie,
 } from '../server/driveCrypto.js';
 import {
+  DRIVE_CHUNK_BYTES,
   DRIVE_FILE_SCOPE,
   DRIVE_SESSION_COOKIE,
+  MAX_CHUNKED_WORKSPACE_BYTES,
   OAUTH_STATE_COOKIE,
+  PULL_DIRECT_MAX_BYTES,
   handleDriveCallback,
   handleDriveLogin,
   handleDriveLogout,
   handleDrivePull,
+  handleDrivePullChunk,
   handleDrivePush,
+  handleDrivePushChunk,
+  handleDrivePushInit,
   handleDriveStatus,
 } from '../server/driveHandler.js';
 import { mergeWorkspaces } from '../src/state/workspaceMerge.js';
 import { createDemoState, createBlankTripState } from '../src/config/demoData.js';
+import { base64ToBytes, bytesToBase64, encodeUtf8Bytes } from '../src/services/driveSync.js';
+import {
+  CHILD_PHOTO_PRESET,
+  PIN_PHOTO_PRESET,
+  computeScaledDimensions,
+  countOversizedWorkspacePhotos,
+  slimWorkspaceUploadedImages,
+} from '../src/utils/imageOptimizer.js';
 
 const TEST_ENV = {
   GOOGLE_OAUTH_CLIENT_ID: 'test-client-id.apps.googleusercontent.com',
@@ -374,3 +388,292 @@ test('mergeWorkspaces protects cloud data from pristine demo browsers and merges
     ['trip_kyoto']
   );
 });
+
+test('chunked Drive resumable push (> 4.5 MB) and chunked Range pull preserve multi-byte UTF-8 bit-for-bit and enforce security', async () => {
+  const key = deriveSessionKey(TEST_ENV);
+  const sessionCookie = `${DRIVE_SESSION_COOKIE}=${encodeURIComponent(
+    encryptJsonPayload(
+      {
+        refreshToken: 'rt_chunk',
+        accessToken: 'at_chunk_live',
+        accessTokenExpiresAt: Date.now() + 3600_000,
+        driveFileId: 'file_big_1',
+        driveFolderId: 'folder_tc_1',
+        user: { sub: 'sub_alice', email: 'alice@example.com', name: 'Alice' },
+      },
+      key
+    )
+  )}`;
+
+  // 構造超過 4.5 MB（含大量繁中與日文多字節 UTF-8 字元）的大型工作區資料
+  const largePayloadText = JSON.stringify({
+    version: 5,
+    activeTripId: 'trip_gifu',
+    updatedAt: '2026-12-21T06:00:00.000Z',
+    isPristineDemo: false,
+    deletedTripIds: {},
+    trips: [
+      {
+        id: 'trip_gifu',
+        name: '岐阜高山冰菓聖地巡禮',
+        data: {
+          blob: '漫旅岐阜高山飛驒宮川朝市'.repeat(140_000),
+        },
+      },
+    ],
+  });
+  const payloadBuf = Buffer.from(largePayloadText, 'utf8');
+  assert.ok(payloadBuf.length > 4.5 * 1024 * 1024, 'test payload must exceed Vercel 4.5 MB limit');
+  assert.ok(payloadBuf.length > PULL_DIRECT_MAX_BYTES);
+
+  // 驗證前端 slice-safe Base64 編解碼在大型多字節資料上不爆棧且完全還原
+  const encodedSample = bytesToBase64(encodeUtf8Bytes('漫旅飛驒高山🌸'.repeat(12_000)));
+  const decodedSample = new TextDecoder('utf-8').decode(base64ToBytes(encodedSample));
+  assert.equal(decodedSample, '漫旅飛驒高山🌸'.repeat(12_000));
+
+  // 1) 超過 25 MB 上限時 push-init 應回傳 413
+  const tooHugeInit = await handleDrivePushInit({
+    body: { totalBytes: MAX_CHUNKED_WORKSPACE_BYTES + 1 },
+    headers: { ...PROD_HEADERS, cookie: sessionCookie },
+    env: TEST_ENV,
+  });
+  assert.equal(tooHugeInit.statusCode, 413);
+  assert.equal(tooHugeInit.body.status, 'payload_too_large');
+
+  // 2) 併發衝突時 push-init 應在未傳任何 chunk 前立即回傳 409
+  const conflictInit = await handleDrivePushInit({
+    body: { totalBytes: payloadBuf.length, expectedModifiedTime: '2026-12-21T05:00:00.000Z' },
+    headers: { ...PROD_HEADERS, cookie: sessionCookie },
+    env: TEST_ENV,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: 'file_big_1',
+        name: 'tripcanvas-workspace.json',
+        modifiedTime: '2026-12-21T05:30:00.000Z',
+        trashed: false,
+      }),
+    }),
+  });
+  assert.equal(conflictInit.statusCode, 409);
+  assert.equal(conflictInit.body.status, 'conflict');
+
+  // 3) 正常 push-init 申請 Google Drive resumable upload session
+  const uploadSessionUrl = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=sess_xyz_99';
+  const initRes = await handleDrivePushInit({
+    body: { totalBytes: payloadBuf.length, expectedModifiedTime: '2026-12-21T05:30:00.000Z' },
+    headers: { ...PROD_HEADERS, cookie: sessionCookie },
+    env: TEST_ENV,
+    fetchImpl: async (url, opts) => {
+      const u = String(url);
+      if (u.includes('/drive/v3/files/file_big_1?fields=')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'file_big_1',
+            name: 'tripcanvas-workspace.json',
+            modifiedTime: '2026-12-21T05:30:00.000Z',
+            trashed: false,
+          }),
+        };
+      }
+      if (u.includes('/upload/drive/v3/files/file_big_1?uploadType=resumable') && opts.method === 'PATCH') {
+        assert.equal(opts.headers['X-Upload-Content-Length'], String(payloadBuf.length));
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ Location: uploadSessionUrl }),
+        };
+      }
+      throw new Error(`Unexpected init URL: ${opts.method} ${u}`);
+    },
+  });
+  assert.equal(initRes.statusCode, 200);
+  assert.equal(initRes.body.status, 'ok');
+  assert.ok(initRes.body.uploadSessionToken);
+  assert.equal(initRes.body.chunkSize, DRIVE_CHUNK_BYTES);
+
+  // 4) 安全檢查：竄改的 uploadSessionToken 或他帳號 Session 必須被拒絕（防 SSRF）
+  const badTokenRes = await handleDrivePushChunk({
+    body: { uploadSessionToken: `${initRes.body.uploadSessionToken}x`, start: 0, chunkBase64: 'AAAA' },
+    headers: { ...PROD_HEADERS, cookie: sessionCookie },
+    env: TEST_ENV,
+  });
+  assert.equal(badTokenRes.statusCode, 410);
+
+  const bobCookie = `${DRIVE_SESSION_COOKIE}=${encodeURIComponent(
+    encryptJsonPayload(
+      {
+        refreshToken: 'rt_bob',
+        accessToken: 'at_bob',
+        accessTokenExpiresAt: Date.now() + 3600_000,
+        user: { sub: 'sub_bob', email: 'bob@example.com' },
+      },
+      key
+    )
+  )}`;
+  const crossUserRes = await handleDrivePushChunk({
+    body: { uploadSessionToken: initRes.body.uploadSessionToken, start: 0, chunkBase64: 'AAAA' },
+    headers: { ...PROD_HEADERS, cookie: bobCookie },
+    env: TEST_ENV,
+  });
+  assert.equal(crossUserRes.statusCode, 403);
+
+  // 5) 依序分段上傳所有 1.5 MiB 分塊，驗證 308 Resume Incomplete（redirect: manual）與最後一塊 200 OK
+  const storedBytes = Buffer.alloc(payloadBuf.length);
+  let chunkCalls = 0;
+  let finalResp = null;
+
+  for (let offset = 0; offset < payloadBuf.length; offset += DRIVE_CHUNK_BYTES) {
+    const endExcl = Math.min(offset + DRIVE_CHUNK_BYTES, payloadBuf.length);
+    const slice = payloadBuf.subarray(offset, endExcl);
+    const isFinal = endExcl === payloadBuf.length;
+
+    const resp = await handleDrivePushChunk({
+      body: {
+        uploadSessionToken: initRes.body.uploadSessionToken,
+        start: offset,
+        chunkBase64: slice.toString('base64'),
+      },
+      headers: { ...PROD_HEADERS, cookie: sessionCookie },
+      env: TEST_ENV,
+      fetchImpl: async (url, opts) => {
+        chunkCalls++;
+        assert.equal(String(url), uploadSessionUrl);
+        assert.equal(opts.method, 'PUT');
+        assert.equal(opts.redirect, 'manual', 'must pass redirect: manual so Undici returns 308 cleanly');
+        assert.equal(opts.headers['Content-Range'], `bytes ${offset}-${endExcl - 1}/${payloadBuf.length}`);
+        Buffer.from(opts.body).copy(storedBytes, offset);
+        if (!isFinal) {
+          return { ok: false, status: 308 };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'file_big_1',
+            name: 'tripcanvas-workspace.json',
+            modifiedTime: '2026-12-21T06:01:00.000Z',
+            size: String(payloadBuf.length),
+          }),
+        };
+      },
+    });
+
+    assert.equal(resp.statusCode, 200);
+    if (!isFinal) {
+      assert.equal(resp.body.status, 'chunk_ok');
+      assert.equal(resp.body.nextOffset, endExcl);
+    } else {
+      finalResp = resp;
+    }
+  }
+
+  assert.ok(chunkCalls >= 3, 'a > 4.5 MB payload should upload in at least 3 chunks');
+  assert.equal(finalResp.body.status, 'ok');
+  assert.equal(finalResp.body.file.modifiedTime, '2026-12-21T06:01:00.000Z');
+  assert.equal(storedBytes.toString('utf8'), largePayloadText, 'reassembled Drive bytes must match original UTF-8 text exactly');
+
+  // 6) 分段下載：handleDrivePull 偵測 > 2.8 MB 回傳 chunked: true，再以 handleDrivePullChunk 分段拉回並精準重組多字節 UTF-8
+  const pullMetaRes = await handleDrivePull({
+    headers: { ...PROD_HEADERS, cookie: sessionCookie },
+    env: TEST_ENV,
+    fetchImpl: async (url) => {
+      assert.ok(String(url).includes('/drive/v3/files/file_big_1?fields='));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'file_big_1',
+          name: 'tripcanvas-workspace.json',
+          modifiedTime: '2026-12-21T06:01:00.000Z',
+          size: String(storedBytes.length),
+          trashed: false,
+        }),
+      };
+    },
+  });
+  assert.equal(pullMetaRes.statusCode, 200);
+  assert.equal(pullMetaRes.body.chunked, true);
+  assert.equal(pullMetaRes.body.totalBytes, storedBytes.length);
+
+  const downloadedChunks = [];
+  for (let start = 0; start < storedBytes.length; start += pullMetaRes.body.chunkSize) {
+    const end = Math.min(start + pullMetaRes.body.chunkSize - 1, storedBytes.length - 1);
+    const chunkRes = await handleDrivePullChunk({
+      query: { fileId: 'file_big_1', start: String(start), end: String(end) },
+      headers: { ...PROD_HEADERS, cookie: sessionCookie },
+      env: TEST_ENV,
+      fetchImpl: async (url, opts) => {
+        assert.ok(String(url).includes('/drive/v3/files/file_big_1?alt=media'));
+        assert.equal(opts.headers.Range, `bytes=${start}-${end}`);
+        const slice = storedBytes.subarray(start, end + 1);
+        return {
+          ok: true,
+          status: 206,
+          arrayBuffer: async () => slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength),
+        };
+      },
+    });
+    assert.equal(chunkRes.statusCode, 200);
+    downloadedChunks.push(Buffer.from(chunkRes.body.chunkBase64, 'base64'));
+  }
+
+  const reassembled = Buffer.concat(downloadedChunks).toString('utf8');
+  assert.equal(reassembled, largePayloadText, 'chunked pull must reassemble multi-byte UTF-8 JSON without corruption');
+});
+
+test('imageOptimizer scales dimensions cleanly and slims oversized pin & childSpot uploads while skipping compact/preset images', async () => {
+  assert.deepEqual(computeScaledDimensions(1600, 1200, 560), { width: 560, height: 420 });
+  assert.deepEqual(computeScaledDimensions(900, 1800, 560), { width: 280, height: 560 });
+  assert.deepEqual(computeScaledDimensions(320, 240, 560), { width: 320, height: 240 });
+
+  const bigPinImg = `data:image/jpeg;base64,${'A'.repeat(PIN_PHOTO_PRESET.slimThresholdLen + 25_000)}`;
+  const smallPinImg = `data:image/jpeg;base64,${'B'.repeat(12_000)}`;
+  const bigChildImg = `data:image/jpeg;base64,${'C'.repeat(CHILD_PHOTO_PRESET.slimThresholdLen + 18_000)}`;
+  const ws = {
+    trips: [
+      {
+        id: 't1',
+        data: {
+          days: [
+            {
+              id: 'd1',
+              pins: [
+                {
+                  id: 'p1',
+                  image: { type: 'upload', value: bigPinImg },
+                  childSpots: [
+                    { id: 'c1', name: '子景點1', image: { type: 'upload', value: bigChildImg } },
+                    { id: 'c2', name: '子景點2', image: { type: 'preset', value: 'lake' } },
+                  ],
+                },
+                { id: 'p2', image: { type: 'upload', value: smallPinImg }, childSpots: [] },
+                { id: 'p3', image: { type: 'url', value: 'https://example.com/a.jpg' }, childSpots: [] },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  };
+
+  assert.equal(countOversizedWorkspacePhotos(ws), 2);
+
+  const res = await slimWorkspaceUploadedImages(ws, {
+    optimizeImpl: async (val, { preset }) => ({
+      changed: true,
+      value: `data:image/webp;base64,${'Z'.repeat(Math.round(preset.targetMaxDataUrlLen * 0.6))}`,
+      savedBytes: val.length - Math.round(preset.targetMaxDataUrlLen * 0.6),
+    }),
+  });
+
+  assert.equal(res.changedCount, 2);
+  assert.ok(res.savedBytes > 60_000);
+  assert.equal(countOversizedWorkspacePhotos(ws), 0, 'all oversized uploads should now be under threshold');
+  assert.equal(ws.trips[0].data.days[0].pins[1].image.value, smallPinImg, 'already compact upload should be untouched');
+  assert.equal(ws.trips[0].data.days[0].pins[2].image.type, 'url', 'external URL image should be untouched');
+});
+

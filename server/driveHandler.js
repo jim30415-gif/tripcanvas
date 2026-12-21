@@ -11,6 +11,7 @@ import {
 import {
   fetchJsonWithTimeout,
   fetchTextWithTimeout,
+  fetchWithTimeout,
   getHeader,
   isValidHostHeader,
 } from './security.js';
@@ -24,8 +25,15 @@ export const OAUTH_SCOPES = ['openid', 'email', 'profile', DRIVE_FILE_SCOPE];
 
 const SESSION_MAX_AGE_SEC = 180 * 24 * 60 * 60; // 180 天
 const OAUTH_STATE_MAX_AGE_SEC = 10 * 60; // 10 分鐘
-const MAX_WORKSPACE_BYTES = 3.8 * 1024 * 1024; // 低於 Vercel 4.5 MB 上限
+const MAX_WORKSPACE_BYTES = 3.8 * 1024 * 1024; // 單次請求上限（低於 Vercel 4.5 MB）
+export const DRIVE_CHUNK_ALIGN_BYTES = 256 * 1024; // Google Drive resumable upload 規定對齊 256 KiB
+export const DRIVE_CHUNK_BYTES = 6 * DRIVE_CHUNK_ALIGN_BYTES; // 1.5 MiB（Base64 後約 2.0 MiB，遠低於 Vercel 4.5 MB 上限）
+export const PULL_DIRECT_MAX_BYTES = 2.8 * 1024 * 1024; // 超過 2.8 MB 自動改採分段下載，避免觸及 Vercel 回應上限
+export const MAX_CHUNKED_WORKSPACE_BYTES = 25 * 1024 * 1024; // 分段續傳支援最高 25 MB 工作區
+const UPLOAD_SESSION_TTL_MS = 15 * 60 * 1000; // 15 分鐘
 const UPSTREAM_TIMEOUT_MS = 8500;
+const CHUNK_UPSTREAM_TIMEOUT_MS = 18_000;
+const SAFE_DRIVE_FILE_ID_RE = /^[A-Za-z0-9_-]{4,180}$/;
 
 const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
@@ -659,32 +667,38 @@ export async function handleDrivePull({ headers = {}, env = {}, fetchImpl = fetc
       let sessionChanged = false;
       let fileMeta = null;
       let downloaded = null;
+      let chunkedPull = null;
 
-      // 1. 若 Cookie 裡已記住 fileId，先確認該檔未進垃圾桶並取得最新 modifiedTime，再下載內容
+      // 1. 若 Cookie 裡已記住 fileId，先確認該檔未進垃圾桶並取得最新 modifiedTime 與 size
       if (curSession.driveFileId) {
         const meta = await getWorkspaceFileMeta(curSession.accessToken, curSession.driveFileId, fetchImpl);
         if (!meta || meta.trashed) {
           curSession = { ...curSession, driveFileId: null };
           sessionChanged = true;
         } else {
-          downloaded = await downloadWorkspaceFile(curSession.accessToken, curSession.driveFileId, fetchImpl);
-          if (downloaded.notFound) {
-            curSession = { ...curSession, driveFileId: null };
-            sessionChanged = true;
-            downloaded = null;
+          fileMeta = {
+            id: meta.id || curSession.driveFileId,
+            name: meta.name || DRIVE_WORKSPACE_FILE_NAME,
+            modifiedTime: meta.modifiedTime || null,
+            size: meta.size || null,
+          };
+          const sizeBytes = Number(meta.size);
+          if (Number.isFinite(sizeBytes) && sizeBytes > PULL_DIRECT_MAX_BYTES) {
+            chunkedPull = { totalBytes: sizeBytes };
           } else {
-            fileMeta = {
-              id: meta.id || curSession.driveFileId,
-              name: meta.name || DRIVE_WORKSPACE_FILE_NAME,
-              modifiedTime: meta.modifiedTime || null,
-              size: meta.size || null,
-            };
+            downloaded = await downloadWorkspaceFile(curSession.accessToken, curSession.driveFileId, fetchImpl);
+            if (downloaded.notFound) {
+              curSession = { ...curSession, driveFileId: null };
+              sessionChanged = true;
+              downloaded = null;
+              fileMeta = null;
+            }
           }
         }
       }
 
       // 2. 否則搜尋使用者 Google 雲端硬碟內的漫步地圖同步檔（跨裝置自動尋回）
-      if (!downloaded) {
+      if (!downloaded && !chunkedPull) {
         fileMeta = await findWorkspaceFile(curSession.accessToken, fetchImpl);
         if (fileMeta?.id) {
           curSession = {
@@ -694,15 +708,52 @@ export async function handleDrivePull({ headers = {}, env = {}, fetchImpl = fetc
               Array.isArray(fileMeta.parents) && fileMeta.parents[0] ? fileMeta.parents[0] : curSession.driveFolderId,
           };
           sessionChanged = true;
-          downloaded = await downloadWorkspaceFile(curSession.accessToken, fileMeta.id, fetchImpl);
+          const sizeBytes = Number(fileMeta.size);
+          if (Number.isFinite(sizeBytes) && sizeBytes > PULL_DIRECT_MAX_BYTES) {
+            chunkedPull = { totalBytes: sizeBytes };
+          } else {
+            downloaded = await downloadWorkspaceFile(curSession.accessToken, fileMeta.id, fetchImpl);
+          }
         }
       }
 
-      return { session: curSession, changed: sessionChanged, result: { fileMeta, downloaded } };
+      return { session: curSession, changed: sessionChanged, result: { fileMeta, downloaded, chunkedPull } };
     });
 
-    const { fileMeta, downloaded } = result;
+    const { fileMeta, downloaded, chunkedPull } = result;
     const cookies = changed ? [buildSessionCookie(session, cfg.sessionKey, secure)] : [];
+
+    if (chunkedPull && fileMeta?.id) {
+      if (chunkedPull.totalBytes > MAX_CHUNKED_WORKSPACE_BYTES) {
+        return {
+          statusCode: 413,
+          cookies,
+          body: {
+            status: 'payload_too_large',
+            message: '雲端行程檔超過 25 MB 上限，請先精簡圖片後再同步',
+          },
+        };
+      }
+      return {
+        statusCode: 200,
+        cookies,
+        body: {
+          status: 'ok',
+          exists: true,
+          chunked: true,
+          totalBytes: chunkedPull.totalBytes,
+          chunkSize: DRIVE_CHUNK_BYTES,
+          workspace: null,
+          file: {
+            id: fileMeta.id,
+            name: fileMeta.name || DRIVE_WORKSPACE_FILE_NAME,
+            modifiedTime: fileMeta.modifiedTime || null,
+            size: String(chunkedPull.totalBytes),
+          },
+          user: session.user,
+        },
+      };
+    }
 
     if (!fileMeta?.id || !downloaded || downloaded.notFound) {
       return {
@@ -958,6 +1009,616 @@ export async function handleDrivePush({ body = {}, headers = {}, env = {}, fetch
       statusCode: 502,
       cookies: [],
       body: { status: 'upstream_error', message: '同步至 Google 雲端硬碟失敗，請稍後重試' },
+    };
+  }
+}
+
+function getResponseHeader(headers, name) {
+  if (!headers) return '';
+  if (typeof headers.get === 'function') {
+    return String(headers.get(name) || '');
+  }
+  return getHeader(headers, name);
+}
+
+async function initiateResumableUploadSession(accessToken, { fileId, folderId, totalBytes }, fetchImpl = fetch) {
+  const isPatch = Boolean(fileId);
+  const url = isPatch
+    ? `${DRIVE_UPLOAD_ENDPOINT}/${encodeURIComponent(fileId)}?uploadType=resumable&fields=id,name,modifiedTime,size,trashed`
+    : `${DRIVE_UPLOAD_ENDPOINT}?uploadType=resumable&fields=id,name,modifiedTime,size,parents`;
+
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    'Content-Type': 'application/json; charset=utf-8',
+    'X-Upload-Content-Type': 'application/json; charset=utf-8',
+    'X-Upload-Content-Length': String(totalBytes),
+  };
+
+  const body = isPatch
+    ? '{}'
+    : JSON.stringify({
+        name: DRIVE_WORKSPACE_FILE_NAME,
+        mimeType: 'application/json',
+        parents: folderId ? [folderId] : undefined,
+        appProperties: {
+          app: 'tripcanvas',
+          kind: 'workspace',
+          schemaVersion: '5',
+        },
+      });
+
+  const { res, clear } = await fetchWithTimeout(
+    fetchImpl,
+    url,
+    {
+      method: isPatch ? 'PATCH' : 'POST',
+      headers,
+      body,
+    },
+    UPSTREAM_TIMEOUT_MS
+  );
+  try {
+    if (res.status === 401) {
+      throw new DriveAuthExpiredError('Google 存取憑證已失效，請重新登入');
+    }
+    if (res.status === 403) {
+      let errData = null;
+      try {
+        errData = await res.json();
+      } catch {
+        errData = null;
+      }
+      const reason = errData?.error?.errors?.[0]?.reason || '';
+      if (reason === 'insufficientPermissions' || reason === 'insufficientFilePermissions') {
+        throw new DriveScopeError();
+      }
+      throw new Error(errData?.error?.message || `初始化 Google Drive 上傳工作階段權限不足 (${res.status})`);
+    }
+    if (res.status === 404) {
+      return { notFound: true, uploadUrl: '' };
+    }
+    if (!res.ok) {
+      let errMsg = `初始化 Google Drive 續傳工作階段失敗 (${res.status})`;
+      try {
+        const errData = await res.json();
+        if (errData?.error?.message) errMsg = errData.error.message;
+      } catch {
+        // ignore
+      }
+      throw new Error(errMsg);
+    }
+    const location = getResponseHeader(res.headers, 'location').trim();
+    if (!location || !location.startsWith(DRIVE_UPLOAD_ENDPOINT)) {
+      throw new Error('Google Drive 未回傳有效的續傳位址');
+    }
+    return { notFound: false, uploadUrl: location };
+  } finally {
+    clear();
+  }
+}
+
+/**
+ * 分段下載大型行程檔（單塊 <= 1.5 MiB，突破 Vercel 4.5 MB 回應上限，同時支援最高 25 MB 工作區）
+ */
+export async function handleDrivePullChunk({ query = {}, headers = {}, env = {}, fetchImpl = fetch } = {}) {
+  const cfg = getGoogleOAuthConfig(env);
+  const secure = isSecureRequest(headers, env);
+  if (!cfg.configured) {
+    return {
+      statusCode: 503,
+      cookies: [],
+      body: { status: 'not_configured', message: '雲端同步服務目前未啟用' },
+    };
+  }
+
+  const initialSession = readSessionFromHeaders(headers, cfg.sessionKey);
+  if (!initialSession) {
+    return {
+      statusCode: 401,
+      cookies: [],
+      body: { status: 'unauthenticated', authenticated: false, message: '尚未登入 Google 雲端硬碟' },
+    };
+  }
+
+  const fileId = String(query.fileId || initialSession.driveFileId || '').trim();
+  if (!SAFE_DRIVE_FILE_ID_RE.test(fileId)) {
+    return {
+      statusCode: 400,
+      cookies: [],
+      body: { status: 'invalid_request', message: '無效的雲端檔案識別碼' },
+    };
+  }
+
+  const start = Number(query.start);
+  const end = Number(query.end);
+  if (
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end < start ||
+    end - start + 1 > DRIVE_CHUNK_BYTES ||
+    end >= MAX_CHUNKED_WORKSPACE_BYTES
+  ) {
+    return {
+      statusCode: 400,
+      cookies: [],
+      body: { status: 'invalid_range', message: '無效的分段下載範圍' },
+    };
+  }
+
+  try {
+    const { session, changed, result } = await runWithTokenRetry(initialSession, cfg, fetchImpl, async (activeSession) => {
+      const url = `${DRIVE_FILES_ENDPOINT}/${encodeURIComponent(fileId)}?alt=media`;
+      const { res, clear } = await fetchWithTimeout(
+        fetchImpl,
+        url,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${activeSession.accessToken}`,
+            Range: `bytes=${start}-${end}`,
+          },
+        },
+        CHUNK_UPSTREAM_TIMEOUT_MS
+      );
+      try {
+        if (res.status === 401) {
+          throw new DriveAuthExpiredError('Google 存取憑證已失效，請重新登入');
+        }
+        if (res.status === 403) {
+          let errData = null;
+          try {
+            errData = await res.json();
+          } catch {
+            errData = null;
+          }
+          const reason = errData?.error?.errors?.[0]?.reason || '';
+          if (reason === 'insufficientPermissions' || reason === 'insufficientFilePermissions') {
+            throw new DriveScopeError();
+          }
+          throw new Error(errData?.error?.message || `讀取 Google Drive 分段權限不足 (${res.status})`);
+        }
+        if (res.status === 404) {
+          return { session: activeSession, changed: false, result: { notFound: true } };
+        }
+        if (!res.ok && res.status !== 206) {
+          throw new Error(`讀取 Google Drive 分段失敗 (${res.status})`);
+        }
+        const arrayBuf = await res.arrayBuffer();
+        const buf = Buffer.from(arrayBuf);
+        return {
+          session: activeSession,
+          changed: false,
+          result: { notFound: false, buf },
+        };
+      } finally {
+        clear();
+      }
+    });
+
+    const cookies = changed ? [buildSessionCookie(session, cfg.sessionKey, secure)] : [];
+    if (result.notFound) {
+      return {
+        statusCode: 404,
+        cookies,
+        body: { status: 'not_found', message: '找不到雲端同步檔案' },
+      };
+    }
+
+    return {
+      statusCode: 200,
+      cookies,
+      body: {
+        status: 'ok',
+        start,
+        end: start + result.buf.length - 1,
+        byteLength: result.buf.length,
+        chunkBase64: result.buf.toString('base64'),
+      },
+    };
+  } catch (err) {
+    if (err instanceof DriveAuthExpiredError || err?.code === 'AUTH_EXPIRED') {
+      return {
+        statusCode: 401,
+        cookies: [clearCookie(DRIVE_SESSION_COOKIE, secure)],
+        body: { status: 'auth_expired', authenticated: false, message: err.message },
+      };
+    }
+    if (err instanceof DriveScopeError || err?.code === 'INSUFFICIENT_SCOPE') {
+      return {
+        statusCode: 403,
+        cookies: [],
+        body: { status: 'insufficient_scope', message: err.message },
+      };
+    }
+    console.error('[driveHandler] pull-chunk error:', err?.message || err);
+    return {
+      statusCode: 502,
+      cookies: [],
+      body: { status: 'upstream_error', message: '下載 Google 雲端硬碟分段失敗，請稍後重試' },
+    };
+  }
+}
+
+/**
+ * 初始化大型行程檔續傳工作階段（Google Drive uploadType=resumable，突破 Vercel 4.5 MB 上傳限制，支援最高 25 MB）
+ * 回傳以伺服器金鑰 AES-256-GCM 加密的 uploadSessionToken，前端絕不接觸 OAuth Token 亦無法偽造上游網址。
+ */
+export async function handleDrivePushInit({ body = {}, headers = {}, env = {}, fetchImpl = fetch } = {}) {
+  const cfg = getGoogleOAuthConfig(env);
+  const secure = isSecureRequest(headers, env);
+  if (!cfg.configured) {
+    return {
+      statusCode: 503,
+      cookies: [],
+      body: { status: 'not_configured', message: '雲端同步服務目前未啟用' },
+    };
+  }
+
+  const initialSession = readSessionFromHeaders(headers, cfg.sessionKey);
+  if (!initialSession) {
+    return {
+      statusCode: 401,
+      cookies: [],
+      body: { status: 'unauthenticated', authenticated: false, message: '尚未登入 Google 雲端硬碟' },
+    };
+  }
+
+  const totalBytes = Number(body?.totalBytes);
+  if (!Number.isInteger(totalBytes) || totalBytes <= 0) {
+    return {
+      statusCode: 400,
+      cookies: [],
+      body: { status: 'invalid_payload', message: '無效的上傳檔案大小' },
+    };
+  }
+  if (totalBytes > MAX_CHUNKED_WORKSPACE_BYTES) {
+    return {
+      statusCode: 413,
+      cookies: [],
+      body: {
+        status: 'payload_too_large',
+        message: '行程含圖片檔案超過 25 MB 上限，請精簡部分照片或改用匯出 JSON 備份',
+      },
+    };
+  }
+
+  const expectedModifiedTime =
+    typeof body?.expectedModifiedTime === 'string' && body.expectedModifiedTime.trim()
+      ? body.expectedModifiedTime.trim()
+      : null;
+
+  try {
+    const { session, changed, result } = await runWithTokenRetry(initialSession, cfg, fetchImpl, async (activeSession) => {
+      let curSession = activeSession;
+      let sessionChanged = false;
+      let targetFileId = null;
+
+      // 0. 檢查已知 fileId 是否仍存在與併發修改時間
+      if (curSession.driveFileId) {
+        const meta = await getWorkspaceFileMeta(curSession.accessToken, curSession.driveFileId, fetchImpl);
+        if (!meta || meta.trashed) {
+          curSession = { ...curSession, driveFileId: null };
+          sessionChanged = true;
+        } else if (expectedModifiedTime && meta.modifiedTime && meta.modifiedTime !== expectedModifiedTime) {
+          return {
+            session: curSession,
+            changed: sessionChanged,
+            result: { conflict: true, cloudModifiedTime: meta.modifiedTime },
+          };
+        } else {
+          targetFileId = meta.id || curSession.driveFileId;
+        }
+      }
+
+      // 1. 若無已知 fileId，先搜尋避免重複建檔
+      if (!targetFileId) {
+        const existing = await findWorkspaceFile(curSession.accessToken, fetchImpl);
+        if (existing?.id) {
+          curSession = {
+            ...curSession,
+            driveFileId: existing.id,
+            driveFolderId:
+              Array.isArray(existing.parents) && existing.parents[0] ? existing.parents[0] : curSession.driveFolderId,
+          };
+          sessionChanged = true;
+          if (expectedModifiedTime && existing.modifiedTime && existing.modifiedTime !== expectedModifiedTime) {
+            return {
+              session: curSession,
+              changed: sessionChanged,
+              result: { conflict: true, cloudModifiedTime: existing.modifiedTime },
+            };
+          }
+          targetFileId = existing.id;
+        }
+      }
+
+      // 2. 向 Google Drive 申請 resumable upload session URL
+      let uploadUrl = '';
+      let folderId = curSession.driveFolderId || null;
+
+      if (targetFileId) {
+        const patchInit = await initiateResumableUploadSession(
+          curSession.accessToken,
+          { fileId: targetFileId, totalBytes },
+          fetchImpl
+        );
+        if (patchInit.notFound) {
+          targetFileId = null;
+          curSession = { ...curSession, driveFileId: null };
+          sessionChanged = true;
+        } else {
+          uploadUrl = patchInit.uploadUrl;
+        }
+      }
+
+      if (!uploadUrl) {
+        if (folderId) {
+          const folderMeta = await getWorkspaceFileMeta(curSession.accessToken, folderId, fetchImpl);
+          if (!folderMeta || folderMeta.trashed) folderId = null;
+        }
+        if (!folderId) {
+          folderId = await findOrCreateAppFolder(curSession.accessToken, fetchImpl);
+          curSession = { ...curSession, driveFolderId: folderId };
+          sessionChanged = true;
+        }
+        let postInit = await initiateResumableUploadSession(
+          curSession.accessToken,
+          { folderId, totalBytes },
+          fetchImpl
+        );
+        if (postInit.notFound) {
+          folderId = await findOrCreateAppFolder(curSession.accessToken, fetchImpl);
+          curSession = { ...curSession, driveFolderId: folderId };
+          sessionChanged = true;
+          postInit = await initiateResumableUploadSession(
+            curSession.accessToken,
+            { folderId, totalBytes },
+            fetchImpl
+          );
+        }
+        if (!postInit.uploadUrl) {
+          throw new Error('建立 Google Drive 續傳工作階段失敗');
+        }
+        uploadUrl = postInit.uploadUrl;
+      }
+
+      return {
+        session: curSession,
+        changed: sessionChanged,
+        result: { conflict: false, uploadUrl, fileId: targetFileId, folderId },
+      };
+    });
+
+    const cookies = changed ? [buildSessionCookie(session, cfg.sessionKey, secure)] : [];
+    if (result.conflict) {
+      return {
+        statusCode: 409,
+        cookies,
+        body: {
+          status: 'conflict',
+          cloudModifiedTime: result.cloudModifiedTime || null,
+          message: '偵測到雲端有其他裝置的較新修改，正在自動拉取合併後重新儲存。',
+        },
+      };
+    }
+
+    const uploadSessionToken = encryptJsonPayload(
+      {
+        uploadUrl: result.uploadUrl,
+        totalBytes,
+        fileId: result.fileId || null,
+        folderId: result.folderId || null,
+        userSub: session.user?.sub || '',
+        createdAt: Date.now(),
+      },
+      cfg.sessionKey
+    );
+
+    return {
+      statusCode: 200,
+      cookies,
+      body: {
+        status: 'ok',
+        uploadSessionToken,
+        chunkSize: DRIVE_CHUNK_BYTES,
+        totalBytes,
+      },
+    };
+  } catch (err) {
+    if (err instanceof DriveAuthExpiredError || err?.code === 'AUTH_EXPIRED') {
+      return {
+        statusCode: 401,
+        cookies: [clearCookie(DRIVE_SESSION_COOKIE, secure)],
+        body: { status: 'auth_expired', authenticated: false, message: err.message },
+      };
+    }
+    if (err instanceof DriveScopeError || err?.code === 'INSUFFICIENT_SCOPE') {
+      return {
+        statusCode: 403,
+        cookies: [],
+        body: { status: 'insufficient_scope', message: err.message },
+      };
+    }
+    console.error('[driveHandler] push-init error:', err?.message || err);
+    return {
+      statusCode: 502,
+      cookies: [],
+      body: { status: 'upstream_error', message: '初始化 Google 雲端續傳失敗，請稍後重試' },
+    };
+  }
+}
+
+/**
+ * 上傳大型行程檔單一分段（每塊 <= 1.5 MiB 且非末塊對齊 256 KiB）
+ */
+export async function handleDrivePushChunk({ body = {}, headers = {}, env = {}, fetchImpl = fetch } = {}) {
+  const cfg = getGoogleOAuthConfig(env);
+  const secure = isSecureRequest(headers, env);
+  if (!cfg.configured) {
+    return {
+      statusCode: 503,
+      cookies: [],
+      body: { status: 'not_configured', message: '雲端同步服務目前未啟用' },
+    };
+  }
+
+  const initialSession = readSessionFromHeaders(headers, cfg.sessionKey);
+  if (!initialSession) {
+    return {
+      statusCode: 401,
+      cookies: [],
+      body: { status: 'unauthenticated', authenticated: false, message: '尚未登入 Google 雲端硬碟' },
+    };
+  }
+
+  const token = decryptJsonPayload(String(body?.uploadSessionToken || ''), cfg.sessionKey);
+  const tokenAgeMs = token ? Date.now() - Number(token.createdAt) : NaN;
+  if (
+    !token ||
+    typeof token.uploadUrl !== 'string' ||
+    !token.uploadUrl.startsWith(DRIVE_UPLOAD_ENDPOINT) ||
+    !Number.isInteger(token.totalBytes) ||
+    token.totalBytes <= 0 ||
+    token.totalBytes > MAX_CHUNKED_WORKSPACE_BYTES ||
+    !Number.isFinite(tokenAgeMs) ||
+    tokenAgeMs < -5000 ||
+    tokenAgeMs > UPLOAD_SESSION_TTL_MS
+  ) {
+    return {
+      statusCode: 410,
+      cookies: [],
+      body: { status: 'upload_session_expired', message: '續傳工作階段已逾期或無效，請重新同步' },
+    };
+  }
+
+  if (token.userSub && initialSession.user?.sub && !timingSafeEqualStr(token.userSub, initialSession.user.sub)) {
+    return {
+      statusCode: 403,
+      cookies: [],
+      body: { status: 'forbidden', message: '續傳工作階段與目前登入帳號不符' },
+    };
+  }
+
+  const start = Number(body?.start);
+  const chunkBase64 = typeof body?.chunkBase64 === 'string' ? body.chunkBase64 : '';
+  const maxBase64Len = Math.ceil((DRIVE_CHUNK_BYTES * 4) / 3) + 32;
+  if (
+    !Number.isInteger(start) ||
+    start < 0 ||
+    start >= token.totalBytes ||
+    start % DRIVE_CHUNK_ALIGN_BYTES !== 0 ||
+    !chunkBase64 ||
+    chunkBase64.length > maxBase64Len
+  ) {
+    return {
+      statusCode: 400,
+      cookies: [],
+      body: { status: 'invalid_chunk', message: '無效的分段上傳參數' },
+    };
+  }
+
+  const chunkBuf = Buffer.from(chunkBase64, 'base64');
+  const end = start + chunkBuf.length - 1;
+  const isFinal = end + 1 === token.totalBytes;
+  if (
+    chunkBuf.length === 0 ||
+    chunkBuf.length > DRIVE_CHUNK_BYTES ||
+    end >= token.totalBytes ||
+    (!isFinal && chunkBuf.length % DRIVE_CHUNK_ALIGN_BYTES !== 0)
+  ) {
+    return {
+      statusCode: 400,
+      cookies: [],
+      body: { status: 'invalid_chunk', message: '分段長度或對齊格式不正確' },
+    };
+  }
+
+  try {
+    const { res, clear } = await fetchWithTimeout(
+      fetchImpl,
+      token.uploadUrl,
+      {
+        method: 'PUT',
+        redirect: 'manual',
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Range': `bytes ${start}-${end}/${token.totalBytes}`,
+          'Content-Length': String(chunkBuf.length),
+        },
+        body: chunkBuf,
+      },
+      CHUNK_UPSTREAM_TIMEOUT_MS
+    );
+
+    try {
+      if (res.status === 404 || res.status === 410) {
+        return {
+          statusCode: 410,
+          cookies: [],
+          body: { status: 'upload_session_expired', message: '雲端續傳工作階段已失效，將自動重新同步' },
+        };
+      }
+      if (res.status === 401) {
+        return {
+          statusCode: 401,
+          cookies: [clearCookie(DRIVE_SESSION_COOKIE, secure)],
+          body: { status: 'auth_expired', authenticated: false, message: 'Google 登入授權已過期，請重新登入' },
+        };
+      }
+
+      if (!isFinal) {
+        if (res.status === 308 || res.status === 200 || res.status === 201) {
+          return {
+            statusCode: 200,
+            cookies: [],
+            body: {
+              status: 'chunk_ok',
+              nextOffset: end + 1,
+            },
+          };
+        }
+        throw new Error(`上傳 Google Drive 分段失敗 (${res.status})`);
+      }
+
+      if (res.status !== 200 && res.status !== 201) {
+        throw new Error(`完成 Google Drive 分段上傳失敗 (${res.status})`);
+      }
+
+      const savedFile = await res.json();
+      const nextSession = {
+        ...initialSession,
+        driveFileId: savedFile?.id || token.fileId || initialSession.driveFileId || null,
+        driveFolderId: token.folderId || initialSession.driveFolderId || null,
+      };
+      const sessionChanged =
+        nextSession.driveFileId !== initialSession.driveFileId ||
+        nextSession.driveFolderId !== initialSession.driveFolderId;
+      const cookies = sessionChanged ? [buildSessionCookie(nextSession, cfg.sessionKey, secure)] : [];
+
+      return {
+        statusCode: 200,
+        cookies,
+        body: {
+          status: 'ok',
+          file: {
+            id: savedFile?.id || nextSession.driveFileId,
+            name: savedFile?.name || DRIVE_WORKSPACE_FILE_NAME,
+            modifiedTime: savedFile?.modifiedTime || new Date().toISOString(),
+            size: savedFile?.size || String(token.totalBytes),
+          },
+          user: initialSession.user,
+        },
+      };
+    } finally {
+      clear();
+    }
+  } catch (err) {
+    console.error('[driveHandler] push-chunk error:', err?.message || err);
+    return {
+      statusCode: 502,
+      cookies: [],
+      body: { status: 'upstream_error', message: '分段寫入 Google 雲端硬碟失敗，請稍後重試' },
     };
   }
 }

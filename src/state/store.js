@@ -20,6 +20,7 @@ const mutationListeners = new Set();
 
 let globalQuotaErrorHandler = null;
 let localEditEpoch = 0;
+let lastQuotaWarnAt = 0;
 
 export function setGlobalQuotaErrorHandler(fn) {
   globalQuotaErrorHandler = typeof fn === 'function' ? fn : null;
@@ -524,11 +525,15 @@ export function saveState(onQuotaError, { markEdited = true, skipCloudSync = fal
   void saveWorkspaceToIndexedDB(workspace);
 
   if (!localOk) {
-    const msg = '瀏覽器快捷空間已滿，已改存至擴充本機空間，建議登入 Google 雲端或精簡圖片';
-    if (typeof onQuotaError === 'function') {
-      onQuotaError(msg);
-    } else if (typeof globalQuotaErrorHandler === 'function') {
-      globalQuotaErrorHandler(msg);
+    const now = Date.now();
+    if (now - lastQuotaWarnAt >= 2500) {
+      lastQuotaWarnAt = now;
+      const msg = '瀏覽器快捷空間已滿，已改存至擴充本機空間，建議登入 Google 雲端或精簡圖片';
+      if (typeof onQuotaError === 'function') {
+        onQuotaError(msg);
+      } else if (typeof globalQuotaErrorHandler === 'function') {
+        globalQuotaErrorHandler(msg);
+      }
     }
   }
 

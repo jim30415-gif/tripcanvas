@@ -22,6 +22,7 @@ import { flyToPoint } from '../map/mapInit.js';
 import { isCustomDialogOpen, showToast } from './dialog.js';
 import { isImageLightboxOpen, openImageLightbox } from './imageLightbox.js';
 import { setMobileTab } from './mobileNav.js';
+import { compressLocalImageFileToDataUrl } from '../utils/imageOptimizer.js';
 
 let editingPinContext = null;
 let onChangeCallback = null;
@@ -276,7 +277,7 @@ function renderDetailChildSpots() {
       if (!file || !editingPinContext) return;
       const ctx = editingPinContext;
       compressLocalImageFile(file, {
-        maxDim: 640,
+        kind: 'child',
         onSuccess: (imgObj) => {
           if (!editingPinContext || editingPinContext !== ctx) return;
           const child = editingPinContext.draftChildSpots[idx];
@@ -598,66 +599,41 @@ function addSubSpotFromInput() {
   nameInp.focus();
 }
 
-function compressLocalImageFile(file, { maxDim = 720, onSuccess } = {}) {
+function compressLocalImageFile(file, { kind = 'pin', maxDim = 560, onSuccess } = {}) {
   const ctx = editingPinContext;
   if (!ctx) return;
   if (!file || !file.type.startsWith('image/')) {
     showToast('請選擇有效的圖片檔案', 'error');
     return;
   }
-  const reader = new FileReader();
-  reader.onerror = () => {
-    showToast('本機圖片檔案讀取失敗', 'error');
-  };
-  reader.onload = (e) => {
-    if (!editingPinContext || editingPinContext !== ctx) return;
-    const img = new Image();
-    img.onload = () => {
+  const resolvedKind = kind === 'child' || maxDim <= 500 ? 'child' : 'pin';
+  compressLocalImageFileToDataUrl(file, { kind: resolvedKind })
+    .then((compressed) => {
       if (!editingPinContext || editingPinContext !== ctx) return;
-      let w = img.naturalWidth || img.width;
-      let h = img.naturalHeight || img.height;
-      if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
-        showToast('圖片尺寸無效，請改選其他圖片', 'error');
-        return;
-      }
-      if (w > maxDim || h > maxDim) {
-        if (w > h) {
-          h = Math.max(1, Math.round(h * (maxDim / w)));
-          w = maxDim;
-        } else {
-          w = Math.max(1, Math.round(w * (maxDim / h)));
-          h = maxDim;
-        }
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx2d = canvas.getContext('2d');
-      if (!ctx2d) {
-        showToast('瀏覽器無法處理圖片壓縮', 'error');
-        return;
-      }
-      // 透明 PNG / WebP 轉存 JPEG 前先填暖白底，避免出現黑底
-      ctx2d.fillStyle = '#FFFDF9';
-      ctx2d.fillRect(0, 0, w, h);
-      ctx2d.drawImage(img, 0, 0, w, h);
-      const compressed = canvas.toDataURL('image/jpeg', 0.78);
       if (typeof onSuccess === 'function') {
         onSuccess({ type: 'upload', value: compressed });
       }
-    };
-    img.onerror = () => {
-      if (editingPinContext === ctx) showToast('圖片讀取失敗', 'error');
-    };
-    img.src = e.target.result;
-  };
-  reader.readAsDataURL(file);
+    })
+    .catch((err) => {
+      if (editingPinContext !== ctx) return;
+      if (err?.message === 'INVALID_IMAGE_FILE') {
+        showToast('請選擇有效的圖片檔案', 'error');
+      } else if (err?.message === 'FILE_READ_FAILED') {
+        showToast('本機圖片檔案讀取失敗', 'error');
+      } else if (err?.message === 'INVALID_IMAGE_DIMENSIONS') {
+        showToast('圖片尺寸無效，請改選其他圖片', 'error');
+      } else if (err?.message === 'CANVAS_UNAVAILABLE') {
+        showToast('瀏覽器無法處理圖片壓縮', 'error');
+      } else {
+        showToast('圖片讀取失敗', 'error');
+      }
+    });
 }
 
 function handleLocalImageUpload(file) {
   const ctx = editingPinContext;
   compressLocalImageFile(file, {
-    maxDim: 720,
+    kind: 'pin',
     onSuccess: (imgObj) => {
       if (!editingPinContext || editingPinContext !== ctx) return;
       editingPinContext.draftImage = imgObj;
@@ -974,7 +950,7 @@ export function bindPinModalEvents({ onStateChanged, onDeletePin, onRequestPickC
     if (!file || !editingPinContext) return;
     const ctx = editingPinContext;
     compressLocalImageFile(file, {
-      maxDim: 640,
+      kind: 'child',
       onSuccess: (imgObj) => {
         if (!editingPinContext || editingPinContext !== ctx) return;
         editingPinContext.draftNewChildImage = imgObj;

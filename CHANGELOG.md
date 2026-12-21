@@ -7,7 +7,12 @@
 
 ## 2026-12-21
 
+### ✨ 新增功能
+- **Google 雲端同步突破 3.8 MB 限制（支援最高 25 MB 分段續傳與分段下載）**：當行程含大量照片超過 `2.5 MB` 時，上傳自動切換為 Google Drive 官方 `uploadType=resumable` 分段續傳（`action=push-init`／`action=push-chunk`，每塊 `1.5 MiB` 對齊 `256 KiB`、以伺服器 AES-256-GCM 加密工作階段憑證防 SSRF 且不外洩 OAuth Token）；下載超過 `2.8 MB` 時自動改以 HTTP `Range` 分段拉取（`action=pull-chunk`）並無損重組多字節 UTF-8 JSON，完整突破 Vercel 單次請求／回應 `4.5 MB` 上限；同步將 JSON 匯入上限放寬至 `25 MB`。
+- **行程照片自動無痛瘦身（支援新上傳與既有舊照片）**：新增 [`src/utils/imageOptimizer.js`](src/utils/imageOptimizer.js)，新上傳的主標點（`560px`／目標約 `27 KB`）與子景點（`480px`／目標約 `21 KB`）照片自動採瀏覽器偵測 WebP／JPEG 擇優與自適應品質壓縮（避開 iPad／iPhone Safari 無法編碼 WebP 退回 PNG 的陷阱）；開啟網頁、匯入 JSON 或雲端同步後也會自動背景將既有大型舊照片無痛瘦身並顯示節省空間提示。
+
 ### 🔧 優化與修復
+- **保留瀏覽器空間已滿提示並防止重複疊條**：維持 `localStorage` 滿額改存 IndexedDB 的紅字提醒不取消，僅新增 2.5 秒去重防抖避免連續存檔在畫面上同時疊出兩條相同紅框。
 - **嚴格收緊地圖標點觸控範圍不超過圖標本體**：將所有自訂地圖覆蓋物（標點、路線膠囊、子景點、底圖確認卡）外層錨點容器統一改為 `0×0` 且 `pointer-events: none`，徹底消除 `transform: translate(...)` 在 Google Maps 上殘留於右下方的大面積透明誤觸幽靈區；同步將標點外框（`.pin-marker-wrap`）、最寬 `165px` 的名稱標籤（`.pin-name-label`）與底端尖角設為穿透，僅保留可見圖標框（`.pin-bubble-frame`）、上方編號圈（`.pin-visit-badge`）與解鎖後操作按鈕接收點擊，避免瀏覽或切換鄰近景點時誤觸。
 - **修復點擊景點時誤跳出「Google 底圖標點」或「設定交通方式與路徑」**：新增地圖容器 capture 階段覆蓋物點擊防護（`src/map/mapInteractionGuard.js`），完整攔截點擊自訂標點／路線膠囊／子景點後 Google Maps 立即或延遲（約 250–350ms）補發的底層點擊穿透並呼叫 `ev.stop()` 同步壓制原生 InfoWindow，同時維持在鎖定標點上直接平移與雙指縮放的流暢手感；另將地圖上的路徑折線與站點圓點設為不直接彈出交通設定視窗（保留明顯的路線摘要膠囊與左側欄按鈕開啟），並將所有標點圖層層級提高至路線膠囊之上，杜絕點擊景點時誤開交通設定或底圖商家卡。
 
