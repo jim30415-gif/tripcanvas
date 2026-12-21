@@ -335,3 +335,102 @@ test('applySelectedEntryToGroup switches co-located pin node color, image, title
   assert.match(htmlP3, /Day 2 #1/);
   assert.match(htmlP3, /pin-mother-badge[\s\S]*2/);
 });
+
+test('mapInteractionGuard blocks delayed Google Maps surface clicks from pin taps while allowing far intentional map clicks', async () => {
+  const {
+    clearOverlayTapGuard,
+    isInteractiveMapTarget,
+    isPinHitTarget,
+    recordOverlayTap,
+    shouldBlockMapSurfaceClick,
+  } = await import('../src/map/mapInteractionGuard.js');
+
+  const makeMockNode = (matchedSelectors = []) => ({
+    closest(selectorList) {
+      const parts = selectorList.split(',').map((s) => s.trim());
+      return parts.some((sel) => matchedSelectors.includes(sel)) ? {} : null;
+    },
+  });
+
+  // 僅可見圖標／編號圈／解鎖操作鈕屬於標點點擊區，外框與寬名稱標籤絕不命中
+  assert.equal(isPinHitTarget(makeMockNode(['.pin-bubble-frame'])), true);
+  assert.equal(isPinHitTarget(makeMockNode(['.pin-visit-badge'])), true);
+  assert.equal(isPinHitTarget(makeMockNode(['.pin-unlock-bar'])), true);
+  assert.equal(isPinHitTarget(makeMockNode(['.pin-image-zoom-corner'])), true);
+  assert.equal(isPinHitTarget(makeMockNode(['.pin-name-label'])), false);
+  assert.equal(isPinHitTarget(makeMockNode(['.pin-marker-wrap'])), false);
+  assert.equal(isPinHitTarget(makeMockNode(['.custom-pin-icon'])), false);
+
+  assert.equal(isInteractiveMapTarget(makeMockNode(['.route-pill-marker'])), true);
+  assert.equal(isInteractiveMapTarget(makeMockNode(['.child-spot-card'])), true);
+  assert.equal(isInteractiveMapTarget(makeMockNode(['.pin-name-label'])), false);
+
+  clearOverlayTapGuard();
+  assert.equal(shouldBlockMapSurfaceClick({ now: 1000 }), false);
+
+  // 模擬點擊標點圖標於 (410, 305)，320ms 後 Google Maps 延遲補發同一位置的底圖 POI / 地圖點擊
+  recordOverlayTap(410, 305, 1000);
+  assert.equal(
+    shouldBlockMapSurfaceClick({ domEvent: { clientX: 414, clientY: 309 }, now: 1320 }),
+    true,
+    'delayed synthetic Google Maps click near tapped pin must be blocked'
+  );
+  // 若合成事件未提供座標，於保護視窗內亦須阻擋
+  assert.equal(
+    shouldBlockMapSurfaceClick({ domEvent: null, now: 1360 }),
+    true,
+    'delayed click without coordinates within guard window must be blocked'
+  );
+  // 若使用者於 220ms 後主動點擊遠處空白地圖（距離 > 48px），應立即允許收合鎖定
+  assert.equal(
+    shouldBlockMapSurfaceClick({ domEvent: { clientX: 620, clientY: 480 }, now: 1220 }),
+    false,
+    'intentional tap far away from previous pin tap should pass through'
+  );
+  // 超過保護視窗（>= 520ms）後即便是同區域也不阻擋
+  assert.equal(
+    shouldBlockMapSurfaceClick({ domEvent: { clientX: 410, clientY: 305 }, now: 1600 }),
+    false
+  );
+  // 若 domEvent.target 本身就在互動覆蓋物上，無論時間多久都阻擋
+  assert.equal(
+    shouldBlockMapSurfaceClick({ domEvent: { target: makeMockNode(['.pin-bubble-frame']) }, now: 5000 }),
+    true
+  );
+
+  clearOverlayTapGuard();
+});
+
+test('pin hit-area, zero-size Google HTML overlays, POI ev.stop(), and non-clickable route polylines are enforced', () => {
+  const day = makeDay('day-1', 'Day 1', '#9A7B5C', [
+    makePin('p1', '精文館書店 豊橋本店', 34.764, 137.386, { image: { type: 'preset', value: 'shop' } }),
+    makePin('p2', '精文館店內', 34.76401, 137.38601, { image: { type: 'preset', value: 'shop' } }),
+  ]);
+  const [group] = groupColocatedVisiblePins([day], 'day-1');
+  const html = buildPinMarkerHtml(group);
+
+  assert.doesNotMatch(html, /pin-marker-wrap[^"]*cursor-pointer/, 'outer pin-marker-wrap should not claim cursor-pointer');
+  assert.match(html, /pin-bubble-frame[^"]*cursor-pointer/, 'visible icon frame should be clickable');
+  assert.match(html, /pin-name-label[^"]*pointer-events-none/, 'wide name label must be pointer-events-none');
+  assert.match(html, /pin-pointer-tip[^"]*pointer-events-none/, 'pointer triangle must be pointer-events-none');
+
+  const css = readFileSync(resolve(process.cwd(), 'styles/main.css'), 'utf8');
+  assert.match(css, /\.custom-pin-icon,\s*\.route-label-icon,\s*\.child-spot-marker,\s*\.basemap-poi-overlay\s*\{[^}]*pointer-events:\s*none\s*!important;/);
+  assert.match(css, /\.pin-marker-wrap\s*\{[^}]*pointer-events:\s*none;/);
+  assert.match(css, /\.pin-bubble-frame,\s*\.pin-visit-badge\s*\{[^}]*pointer-events:\s*auto;/);
+
+  const googleEngineSrc = readFileSync(resolve(process.cwd(), 'src/map/googleEngine.js'), 'utf8');
+  assert.match(googleEngineSrc, /div\.style\.width\s*=\s*'0px';[\s\S]*div\.style\.height\s*=\s*'0px';[\s\S]*div\.style\.pointerEvents\s*=\s*'none';/);
+  assert.match(googleEngineSrc, /basemap-poi-card w-max pointer-events-auto/);
+
+  const mapInitSrc = readFileSync(resolve(process.cwd(), 'src/map/mapInit.js'), 'utf8');
+  assert.match(mapInitSrc, /attachOverlayTapCaptureGuard\(mapDiv\)/);
+  assert.match(mapInitSrc, /shouldBlockMapSurfaceClick\([\s\S]*if \(ev\?\.placeId && typeof ev\.stop === 'function'\)\s*\{\s*ev\.stop\(\);/);
+
+  const routeSrc = readFileSync(resolve(process.cwd(), 'src/map/routeRenderer.js'), 'utf8');
+  assert.match(routeSrc, /clickable:\s*false,/);
+  assert.doesNotMatch(routeSrc, /line\.addListener\('click'/);
+  assert.doesNotMatch(routeSrc, /line\.on\('click'/);
+  assert.match(routeSrc, /route-pill-marker w-max pointer-events-auto/);
+});
+

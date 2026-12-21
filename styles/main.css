@@ -410,14 +410,35 @@ aside.right-panel {
   border-top-color: #D8C7B4 !important;
 }
 
+/* 所有地圖自訂覆蓋物外層錨點容器一律不攔截點擊，避免 translate 位移後留下看不見的殘留感應區 */
+.custom-pin-icon,
+.route-label-icon,
+.child-spot-marker,
+.basemap-poi-overlay {
+  pointer-events: none !important;
+  cursor: default !important;
+}
+
 /* 地圖標點氣泡微動畫、跳動解鎖、母子展開與長按拖曳狀態 */
+/* 僅讓可見圖標（.pin-bubble-frame）與編號圓圈（.pin-visit-badge）接收觸控，外框留白與名稱標籤皆穿透防誤觸 */
 .pin-marker-wrap {
   position: relative;
+  pointer-events: none;
   transition: transform 180ms var(--ease-out);
   will-change: transform;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+}
+.pin-bubble-frame,
+.pin-visit-badge {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.pin-name-label,
+.pin-pointer-tip,
+.pin-drag-hint {
+  pointer-events: none;
 }
 .pin-marker-wrap img {
   -webkit-user-drag: none;
@@ -702,7 +723,7 @@ aside.right-panel {
 .child-spot-fan-slot {
   position: absolute;
   transform: translate(-50%, -50%);
-  pointer-events: auto;
+  pointer-events: none;
 }
 @keyframes childSpotPopOut {
   from {
@@ -888,10 +909,13 @@ aside.right-panel {
 
 /* 路徑中點資訊膠囊微動畫 */
 .route-pill-marker {
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  pointer-events: auto;
+  transition: transform 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
 }
-.route-pill-marker:hover {
-  transform: translate(-50%, -50%) scale(1.05) !important;
+@media (hover: hover) and (pointer: fine) {
+  .route-pill-marker:hover {
+    transform: translate(-50%, -50%) scale(1.05) !important;
+  }
 }
 
 /* 長按拖曳排序視覺回饋 */

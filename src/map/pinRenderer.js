@@ -1,6 +1,7 @@
 import { escapeHTML, refreshIcons, renderImageContent, sanitizeHexColor } from '../utils/format.js';
-import { getGoogleProjection, getLeafletLib, getMap } from './mapInit.js';
+import { getGoogleProjection, getLeafletLib, getMap, hideBasemapPoiPopover } from './mapInit.js';
 import { createGoogleHtmlOverlay } from './googleEngine.js';
+import { isPinHitTarget, recordOverlayTap } from './mapInteractionGuard.js';
 
 const LONG_PRESS_MOUSE_MS = 250;
 const LONG_PRESS_TOUCH_MS = 360;
@@ -258,7 +259,7 @@ export function groupColocatedVisiblePins(visibleDays, activeDayId = '') {
       entries: group.entries,
       hasActive,
       baseZIndex:
-        (hasActive ? 500 : 100) +
+        (hasActive ? 520 : 360) +
         maxPinIdx +
         (group.entries.length > 1 ? 20 : 0) +
         (anyHasChildren ? 10 : 0),
@@ -394,34 +395,34 @@ export function buildPinMarkerHtml(group, { unlocked = false, justUnlocked = fal
 
     return hasImg
       ? `
-        <div class="pin-marker-wrap w-max select-none flex flex-col items-center cursor-pointer ${stateClasses}" style="transform: translate(-50%, -88%);">
-          <span class="pin-drag-hint hidden mb-1 px-2.5 py-0.5 rounded-full bg-owl-darkTop/95 text-owl-cream text-[11px] font-bold shadow-md whitespace-nowrap">拖曳調整位置</span>
-          <div class="pin-badge-row relative z-10 ${imgRowLayout} -mb-2.5 px-1">
+        <div class="pin-marker-wrap w-max select-none flex flex-col items-center ${stateClasses}" style="transform: translate(-50%, -88%);">
+          <span class="pin-drag-hint hidden mb-1 px-2.5 py-0.5 rounded-full bg-owl-darkTop/95 text-owl-cream text-[11px] font-bold shadow-md whitespace-nowrap pointer-events-none">拖曳調整位置</span>
+          <div class="pin-badge-row relative z-10 ${imgRowLayout} -mb-2.5 px-1 pointer-events-none">
             ${badgesHtml}
           </div>
-          <div class="pin-bubble-frame relative p-1 rounded-2xl bg-owl-card shadow-float" style="border: 3px solid ${color};">
-            <div class="w-12 h-12 rounded-xl overflow-hidden bg-owl-canvas">
+          <div class="pin-bubble-frame relative p-1 rounded-2xl bg-owl-card shadow-float cursor-pointer" style="border: 3px solid ${color};">
+            <div class="w-12 h-12 rounded-xl overflow-hidden bg-owl-canvas pointer-events-none">
               ${renderImageContent(displayImage, 'w-full h-full')}
             </div>
             ${imgZoomCornerHtml}
             ${motherBadgeHtml}
           </div>
-          <div class="w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[7px] -mt-[1px]" style="border-top-color:${color};"></div>
-          <div class="mt-0.5 px-2.5 py-0.5 rounded-lg bg-owl-panel/95 backdrop-blur-xs border border-owl-border shadow-sm text-xs font-extrabold text-owl-text whitespace-nowrap max-w-[165px] truncate">
+          <div class="pin-pointer-tip w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[7px] -mt-[1px] pointer-events-none" style="border-top-color:${color};"></div>
+          <div class="pin-name-label mt-0.5 px-2.5 py-0.5 rounded-lg bg-owl-panel/95 backdrop-blur-xs border border-owl-border shadow-sm text-xs font-extrabold text-owl-text whitespace-nowrap max-w-[165px] truncate pointer-events-none">
             ${escapeHTML(primary.pin.name)}
           </div>
           ${unlockBarHtml}
         </div>
       `
       : `
-        <div class="pin-marker-wrap w-max select-none flex flex-col items-center cursor-pointer ${stateClasses}" style="transform: translate(-50%, -88%);">
-          <span class="pin-drag-hint hidden mb-1 px-2.5 py-0.5 rounded-full bg-owl-darkTop/95 text-owl-cream text-[11px] font-bold shadow-md whitespace-nowrap">拖曳調整位置</span>
-          <div class="pin-bubble-frame pin-badge-row relative ${pillRowLayout} p-1.5 bg-owl-card shadow-float border-2" style="border-color:${color};">
+        <div class="pin-marker-wrap w-max select-none flex flex-col items-center ${stateClasses}" style="transform: translate(-50%, -88%);">
+          <span class="pin-drag-hint hidden mb-1 px-2.5 py-0.5 rounded-full bg-owl-darkTop/95 text-owl-cream text-[11px] font-bold shadow-md whitespace-nowrap pointer-events-none">拖曳調整位置</span>
+          <div class="pin-bubble-frame pin-badge-row relative ${pillRowLayout} p-1.5 bg-owl-card shadow-float border-2 cursor-pointer" style="border-color:${color};">
             ${badgesHtml}
             ${motherBadgeHtml}
           </div>
-          <div class="w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[8px] -mt-[1px]" style="border-top-color:${color};"></div>
-          <div class="mt-0.5 px-2.5 py-0.5 rounded-lg bg-owl-panel/95 backdrop-blur-xs border border-owl-border shadow-sm text-xs font-extrabold text-owl-text whitespace-nowrap max-w-[165px] truncate">
+          <div class="pin-pointer-tip w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[8px] -mt-[1px] pointer-events-none" style="border-top-color:${color};"></div>
+          <div class="pin-name-label mt-0.5 px-2.5 py-0.5 rounded-lg bg-owl-panel/95 backdrop-blur-xs border border-owl-border shadow-sm text-xs font-extrabold text-owl-text whitespace-nowrap max-w-[165px] truncate pointer-events-none">
             ${escapeHTML(primary.pin.name)}
           </div>
           ${unlockBarHtml}
@@ -431,10 +432,10 @@ export function buildPinMarkerHtml(group, { unlocked = false, justUnlocked = fal
 
   return hasImg
     ? `
-      <div class="pin-marker-wrap w-max select-none flex flex-col items-center cursor-pointer ${stateClasses}" style="transform: translate(-50%, -88%);">
-        <span class="pin-drag-hint hidden mb-1 px-2.5 py-0.5 rounded-full bg-owl-darkTop/95 text-owl-cream text-[11px] font-bold shadow-md whitespace-nowrap">拖曳調整位置</span>
-        <div class="pin-bubble-frame relative p-1 rounded-2xl bg-owl-card shadow-float" style="border: 3px solid ${color};">
-          <div class="w-12 h-12 rounded-xl overflow-hidden bg-owl-canvas">
+      <div class="pin-marker-wrap w-max select-none flex flex-col items-center ${stateClasses}" style="transform: translate(-50%, -88%);">
+        <span class="pin-drag-hint hidden mb-1 px-2.5 py-0.5 rounded-full bg-owl-darkTop/95 text-owl-cream text-[11px] font-bold shadow-md whitespace-nowrap pointer-events-none">拖曳調整位置</span>
+        <div class="pin-bubble-frame relative p-1 rounded-2xl bg-owl-card shadow-float cursor-pointer" style="border: 3px solid ${color};">
+          <div class="w-12 h-12 rounded-xl overflow-hidden bg-owl-canvas pointer-events-none">
             ${renderImageContent(displayImage, 'w-full h-full')}
           </div>
           <span class="absolute -top-2.5 -left-2.5 w-6 h-6 rounded-full text-white text-xs font-extrabold flex items-center justify-center shadow-md ring-2 ring-owl-card" style="background:${color};">
@@ -443,22 +444,22 @@ export function buildPinMarkerHtml(group, { unlocked = false, justUnlocked = fal
           ${imgZoomCornerHtml}
           ${motherBadgeHtml}
         </div>
-        <div class="w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[7px] -mt-[1px]" style="border-top-color:${color};"></div>
-        <div class="mt-0.5 px-2.5 py-0.5 rounded-lg bg-owl-panel/95 backdrop-blur-xs border border-owl-border shadow-sm text-xs font-extrabold text-owl-text whitespace-nowrap max-w-[165px] truncate">
+        <div class="pin-pointer-tip w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[7px] -mt-[1px] pointer-events-none" style="border-top-color:${color};"></div>
+        <div class="pin-name-label mt-0.5 px-2.5 py-0.5 rounded-lg bg-owl-panel/95 backdrop-blur-xs border border-owl-border shadow-sm text-xs font-extrabold text-owl-text whitespace-nowrap max-w-[165px] truncate pointer-events-none">
           ${escapeHTML(primary.pin.name)}
         </div>
         ${unlockBarHtml}
       </div>
     `
     : `
-      <div class="pin-marker-wrap w-max select-none flex flex-col items-center cursor-pointer ${stateClasses}" style="transform: translate(-50%, -88%);">
-        <span class="pin-drag-hint hidden mb-1 px-2.5 py-0.5 rounded-full bg-owl-darkTop/95 text-owl-cream text-[11px] font-bold shadow-md whitespace-nowrap">拖曳調整位置</span>
-        <div class="pin-bubble-frame relative w-9 h-9 rounded-full text-white text-xs font-extrabold flex items-center justify-center shadow-float ring-[2.5px] ring-owl-card" style="background:${color};">
+      <div class="pin-marker-wrap w-max select-none flex flex-col items-center ${stateClasses}" style="transform: translate(-50%, -88%);">
+        <span class="pin-drag-hint hidden mb-1 px-2.5 py-0.5 rounded-full bg-owl-darkTop/95 text-owl-cream text-[11px] font-bold shadow-md whitespace-nowrap pointer-events-none">拖曳調整位置</span>
+        <div class="pin-bubble-frame relative w-9 h-9 rounded-full text-white text-xs font-extrabold flex items-center justify-center shadow-float ring-[2.5px] ring-owl-card cursor-pointer" style="background:${color};">
           ${primary.pinIndex + 1}
           ${motherBadgeHtml}
         </div>
-        <div class="w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[8px] -mt-[1px]" style="border-top-color:${color};"></div>
-        <div class="mt-0.5 px-2.5 py-0.5 rounded-lg bg-owl-panel/95 backdrop-blur-xs border border-owl-border shadow-sm text-xs font-extrabold text-owl-text whitespace-nowrap max-w-[165px] truncate">
+        <div class="pin-pointer-tip w-0 h-0 border-l-[6px] border-l-transparent border-r-[6px] border-r-transparent border-t-[8px] -mt-[1px] pointer-events-none" style="border-top-color:${color};"></div>
+        <div class="pin-name-label mt-0.5 px-2.5 py-0.5 rounded-lg bg-owl-panel/95 backdrop-blur-xs border border-owl-border shadow-sm text-xs font-extrabold text-owl-text whitespace-nowrap max-w-[165px] truncate pointer-events-none">
           ${escapeHTML(primary.pin.name)}
         </div>
         ${unlockBarHtml}
@@ -686,6 +687,8 @@ function bindChildCardInteractions(cardEl, childEntry, adapter, { onChildSpotCli
 
   cardEl.addEventListener('click', (ev) => {
     ev.stopPropagation();
+    recordOverlayTap(ev.clientX, ev.clientY);
+    hideBasemapPoiPopover();
     if (suppressClick || wasPinRecentlyDragged()) {
       suppressClick = false;
       return;
@@ -783,7 +786,7 @@ function mountExpandedChildren(overlayGroup, parentEl, group, adapter, callbacks
         fromX = Math.max(-52, Math.min(52, (parentPt.x - childPt.x) * 0.35));
         fromY = Math.max(-52, Math.min(52, (parentPt.y - childPt.y) * 0.35));
       }
-      const html = `<div style="transform: translate(-50%, -50%);">${buildChildSpotMarkerHtml(ce, { delayMs, fromX, fromY })}</div>`;
+      const html = `<div class="w-max pointer-events-none" style="transform: translate(-50%, -50%);">${buildChildSpotMarkerHtml(ce, { delayMs, fromX, fromY })}</div>`;
 
       if (isGoogle) {
         const gMap = overlayGroup.map;
@@ -825,9 +828,11 @@ function mountExpandedChildren(overlayGroup, parentEl, group, adapter, callbacks
           pane: 'overlayMouseTarget',
         });
         const childEl = childOverlay.getElement();
-        window.google?.maps?.OverlayView?.preventMapHitsFrom?.(childEl);
         refreshIcons(childEl);
         const cardEl = childEl.querySelector('.child-spot-card');
+        if (cardEl) {
+          window.google?.maps?.OverlayView?.preventMapHitsFrom?.(cardEl);
+        }
         const unbind = bindChildCardInteractions(cardEl, ce, adapter, callbacks);
 
         cleanups.push(() => {
@@ -1040,7 +1045,11 @@ function bindPinInteractions(
   const handleTapClick = (ev) => {
     // 子景點卡片有自己的獨立點擊邏輯，不往母景點冒泡
     if (ev?.target?.closest?.('.child-spot-marker')) return;
+    // 嚴格限定僅可見圖標／編號圈／操作鈕觸發，避免外層透明區或寬標籤誤觸
+    if (!isPinHitTarget(ev?.target)) return;
     if (ev?.stopPropagation) ev.stopPropagation();
+    recordOverlayTap(ev?.clientX, ev?.clientY);
+    hideBasemapPoiPopover();
 
     if (suppressNextClick || wasPinRecentlyDragged() || tapMovedTooFar) {
       suppressNextClick = false;
@@ -1099,7 +1108,7 @@ function bindPinInteractions(
       return;
     }
 
-    // 再次點擊已選中標點本體／名稱／已選中圓圈：直接收合鎖定，方便檢視周邊其他景點
+    // 再次點擊已選中標點圖標／已選中圓圈：直接收合鎖定，方便檢視周邊其他景點
     clearUnlockedPinState();
   };
 
@@ -1107,11 +1116,12 @@ function bindPinInteractions(
 
   el.addEventListener('contextmenu', (ev) => {
     if (ev.target?.closest?.('.child-spot-marker')) return;
+    if (!isPinHitTarget(ev.target)) return;
     ev.preventDefault();
     ev.stopPropagation();
   });
   el.addEventListener('dblclick', (ev) => {
-    ev.stopPropagation();
+    if (isPinHitTarget(ev.target)) ev.stopPropagation();
   });
   el.addEventListener('dragstart', (ev) => {
     ev.preventDefault();
@@ -1122,27 +1132,32 @@ function bindPinInteractions(
   // 關鍵防誤觸：僅於「已解鎖」狀態才阻止滑鼠 mousedown 傳遞給底圖，讓鎖定標點上方可直接順暢平移地圖
   el.addEventListener('mousedown', (ev) => {
     if (ev.target?.closest?.('.child-spot-marker')) return;
+    if (!isPinHitTarget(ev.target)) return;
     if (ev.button === 0 && isUnlocked) {
       ev.stopPropagation();
     }
   });
 
   // 追蹤鎖定狀態下的輕點 vs 平移／雙指縮放
+  let tapPointerType = 'mouse';
   el.addEventListener('pointerdown', (e) => {
     if (e.target?.closest?.('.child-spot-marker')) return;
+    if (!isPinHitTarget(e.target)) return;
     activeTouches.add(e.pointerId);
     if (activeTouches.size > 1) {
       tapMovedTooFar = true;
       return;
     }
     tapPointerId = e.pointerId;
+    tapPointerType = e.pointerType || 'mouse';
     tapStartX = e.clientX;
     tapStartY = e.clientY;
     tapMovedTooFar = false;
   });
   const onGlobalTapMove = (e) => {
     if (e.pointerId === tapPointerId && !isRepositioning) {
-      if (Math.hypot(e.clientX - tapStartX, e.clientY - tapStartY) > 8) {
+      const moveLimit = tapPointerType === 'mouse' ? 8 : 10;
+      if (Math.hypot(e.clientX - tapStartX, e.clientY - tapStartY) > moveLimit) {
         tapMovedTooFar = true;
       }
     }
@@ -1154,8 +1169,13 @@ function bindPinInteractions(
       tapPointerId = null;
     }
   };
+  const onGlobalTapBlur = () => {
+    activeTouches.clear();
+    tapPointerId = null;
+  };
   window.addEventListener('pointerup', onGlobalPointerEnd, { passive: true });
   window.addEventListener('pointercancel', onGlobalPointerEnd, { passive: true });
+  window.addEventListener('blur', onGlobalTapBlur);
 
   // ==================== 長按拖曳移位（嚴格限定僅在「已解鎖」狀態啟動） ====================
   let pressTimer = null;
@@ -1208,6 +1228,8 @@ function bindPinInteractions(
     wrap?.classList.remove('pin-repositioning');
     el.querySelector('.pin-drag-hint')?.classList.add('hidden');
     el.style.touchAction = '';
+    const frame = el.querySelector('.pin-bubble-frame');
+    if (frame) frame.style.touchAction = '';
     document.body.style.userSelect = prevBodyUserSelect;
     document.body.style.cursor = prevBodyCursor;
     adapter.setZIndex(isUnlocked ? Math.max(baseZIndex + 700, 1200) : baseZIndex);
@@ -1263,6 +1285,7 @@ function bindPinInteractions(
   if (typeof onPinMove === 'function') {
     el.addEventListener('pointerdown', (e) => {
       if (e.target?.closest?.('.child-spot-marker')) return;
+      if (!isPinHitTarget(e.target)) return;
       if (e.target?.closest?.('.pin-unlock-bar') || e.target?.closest?.('.btn-pin-view-image')) return;
       // 鎖定狀態絕不啟動長按拖曳，徹底防止縮放／平移誤拉標點
       if (!isUnlocked) return;
@@ -1310,6 +1333,8 @@ function bindPinInteractions(
         document.body.style.cursor = 'grabbing';
         window.addEventListener('touchmove', blockTouchScroll, { passive: false });
         el.style.touchAction = 'none';
+        const frame = el.querySelector('.pin-bubble-frame');
+        if (frame) frame.style.touchAction = 'none';
         adapter.setZIndex(2400);
         const wrap = el.querySelector('.pin-marker-wrap');
         wrap?.classList.add('pin-repositioning');
@@ -1334,6 +1359,7 @@ function bindPinInteractions(
     window.removeEventListener('pointermove', onGlobalTapMove, { passive: true });
     window.removeEventListener('pointerup', onGlobalPointerEnd, { passive: true });
     window.removeEventListener('pointercancel', onGlobalPointerEnd, { passive: true });
+    window.removeEventListener('blur', onGlobalTapBlur);
     origDestroy();
   };
 

@@ -306,6 +306,10 @@ export function createGoogleHtmlOverlay(
   div.style.position = 'absolute';
   div.style.left = '0px';
   div.style.top = '0px';
+  div.style.width = '0px';
+  div.style.height = '0px';
+  div.style.overflow = 'visible';
+  div.style.pointerEvents = 'none';
   div.style.zIndex = String(zIndex);
   div.innerHTML = html;
 
@@ -454,7 +458,7 @@ export function mountBasemapPoiCard(
 ) {
   const cardHtml = `
     <div
-      class="basemap-poi-card pointer-events-auto select-none"
+      class="basemap-poi-card w-max pointer-events-auto select-none"
       style="transform: translate(-50%, calc(-100% - 14px));"
     >
       <div class="min-w-[210px] max-w-[270px] rounded-2xl bg-owl-panel/95 backdrop-blur-md border border-owl-border shadow-2xl p-3 text-owl-text">
@@ -513,20 +517,21 @@ export function mountBasemapPoiCard(
   });
 
   const el = overlay.getElement();
-  window.google?.maps?.OverlayView?.preventMapHitsFrom?.(el);
+  const cardEl = el.querySelector('.basemap-poi-card') || el;
+  window.google?.maps?.OverlayView?.preventMapHitsFrom?.(cardEl);
   // 防止卡片上的點擊與滾動冒泡至 Google Map 底層
   ['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend', 'dblclick'].forEach(
     (evtName) => {
-      el.addEventListener(evtName, (ev) => ev.stopPropagation());
+      cardEl.addEventListener(evtName, (ev) => ev.stopPropagation());
     }
   );
 
-  el.querySelector('.btn-close-poi-card')?.addEventListener('click', (ev) => {
+  cardEl.querySelector('.btn-close-poi-card')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     if (typeof onClose === 'function') onClose();
   });
 
-  el.querySelector('.btn-add-basemap-poi')?.addEventListener('click', (ev) => {
+  cardEl.querySelector('.btn-add-basemap-poi')?.addEventListener('click', (ev) => {
     ev.stopPropagation();
     if (typeof onAdd === 'function') onAdd();
   });

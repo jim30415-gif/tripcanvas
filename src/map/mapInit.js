@@ -8,7 +8,12 @@ import {
   mountBasemapPoiCard,
   resolveGoogleMapsJsKey,
 } from './googleEngine.js';
-import { isPinRepositioning } from './pinRenderer.js';
+import { isPinRepositioning, wasPinRecentlyDragged } from './pinRenderer.js';
+import {
+  attachOverlayTapCaptureGuard,
+  isInteractiveMapTarget,
+  shouldBlockMapSurfaceClick,
+} from './mapInteractionGuard.js';
 
 let leafletLib = null;
 let leafletLoadPromise = null;
@@ -208,25 +213,6 @@ function syncEngineZoomControlsUI() {
 }
 
 let activeDomCleanup = null;
-
-function isInteractiveMapTarget(target) {
-  const el = target instanceof Element ? target : target?.parentElement;
-  if (!el || typeof el.closest !== 'function') return false;
-  return Boolean(
-    el.closest('.custom-pin-icon') ||
-      el.closest('.child-spot-marker') ||
-      el.closest('#child-spot-pick-banner') ||
-      el.closest('.route-pill-marker') ||
-      el.closest('.basemap-poi-card') ||
-      el.closest('.leaflet-control') ||
-      el.closest('#google-zoom-controls') ||
-      el.closest('#map-top-left-hud') ||
-      el.closest('#map-top-right-hud') ||
-      el.closest('#desktop-expense-corridor') ||
-      el.closest('button') ||
-      el.closest('a')
-  );
-}
 
 /**
  * 建立跨引擎通用的手機／平板（含 iPadOS 觸控與 Apple Pencil）長按加點控制器
@@ -457,15 +443,29 @@ async function initLeafletMap(initialCenter = [25.044, 121.535], initialZoom = 1
   syncEngineZoomControlsUI();
 
   const { onMapClick, onMapRightClick } = mapCallbacks;
+  const mapContainer = mapInstance.getContainer();
+  const cleanupOverlayGuard = attachOverlayTapCaptureGuard(mapContainer);
   const touchCtrl = createTouchLongPressController(
-    mapInstance.getContainer(),
+    mapContainer,
     (x, y) => mapInstance.containerPointToLatLng(L.point(x, y)),
     onMapRightClick
   );
-  activeDomCleanup = () => touchCtrl.destroy();
+  activeDomCleanup = () => {
+    cleanupOverlayGuard();
+    touchCtrl.destroy();
+  };
 
   mapInstance.on('click', (e) => {
     if (touchCtrl.isRecentLongPress()) return;
+    if (
+      shouldBlockMapSurfaceClick({
+        domEvent: e?.originalEvent,
+        isRepositioning: isPinRepositioning(),
+        recentlyDragged: wasPinRecentlyDragged(),
+      })
+    ) {
+      return;
+    }
     if (typeof onMapClick === 'function') onMapClick(e.latlng.lat, e.latlng.lng);
   });
 
@@ -533,6 +533,7 @@ function initGoogleMap(gmaps, initialCenter = [25.044, 121.535], initialZoom = 1
     }
   };
 
+  const cleanupOverlayGuard = attachOverlayTapCaptureGuard(mapDiv);
   const touchCtrl = createTouchLongPressController(mapDiv, toLatLng, (lat, lng) => {
     hideBasemapPoiPopover();
     if (typeof onMapRightClick === 'function') onMapRightClick(lat, lng);
@@ -560,14 +561,28 @@ function initGoogleMap(gmaps, initialCenter = [25.044, 121.535], initialZoom = 1
   mapDiv.addEventListener('dragstart', onDomDragStart, { capture: true });
 
   activeDomCleanup = () => {
+    cleanupOverlayGuard();
     touchCtrl.destroy();
     mapDiv.removeEventListener('contextmenu', onDomContextMenu, { capture: true });
     mapDiv.removeEventListener('dragstart', onDomDragStart, { capture: true });
   };
 
   // 核心：點擊畫面上看得到的 Google 底圖圖示時，原生取得 IconMouseEvent.placeId（絕不誤抓隱藏店家）
+  // 同時嚴格過濾源自自訂標點／路線膠囊／子景點的點擊穿透，避免按景點時跳出底圖標點卡或 Google 原生 InfoWindow
   mapInstance.addListener('click', (ev) => {
-    if (touchCtrl.isRecentLongPress()) return;
+    if (
+      touchCtrl.isRecentLongPress() ||
+      shouldBlockMapSurfaceClick({
+        domEvent: ev?.domEvent,
+        isRepositioning: isPinRepositioning(),
+        recentlyDragged: wasPinRecentlyDragged(),
+      })
+    ) {
+      if (ev?.placeId && typeof ev.stop === 'function') {
+        ev.stop();
+      }
+      return;
+    }
     const lat = ev?.latLng?.lat?.();
     const lng = ev?.latLng?.lng?.();
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;

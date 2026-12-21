@@ -11,7 +11,8 @@ import {
   sanitizeHexColor,
 } from '../utils/format.js';
 import { createGoogleHtmlOverlay } from './googleEngine.js';
-import { getLeafletLib } from './mapInit.js';
+import { getLeafletLib, hideBasemapPoiPopover } from './mapInit.js';
+import { recordOverlayTap } from './mapInteractionGuard.js';
 import { isDarkTheme } from '../ui/theme.js';
 
 function getRouteCasingColor() {
@@ -24,19 +25,19 @@ function getStopDotFillColor() {
 
 /**
  * 跨引擎折線繪製器（同步支援 Google Maps JS Polyline 與 Leaflet Polyline，包含點狀／短虛線樣式）
+ * 折線本體一律不觸發開啟交通視窗，避免點擊標點或周邊道路時誤觸彈出「設定交通方式與路徑」
  */
-function addPolyline(overlayGroup, coords, opts = {}, { onClick = null, tooltip = '', zIndex = 10 } = {}) {
+function addPolyline(overlayGroup, coords, opts = {}, { tooltip = '', zIndex = 10 } = {}) {
   if (!Array.isArray(coords) || coords.length < 2) return null;
 
   if (overlayGroup?.isGoogle) {
     const gmaps = window.google?.maps;
     if (!gmaps) return null;
     const path = coords.map(([lat, lng]) => ({ lat, lng }));
-    const interactive = opts.interactive !== false;
     const polyOpts = {
       path,
       map: overlayGroup.map,
-      clickable: interactive && Boolean(onClick),
+      clickable: false,
       zIndex,
     };
 
@@ -76,20 +77,16 @@ function addPolyline(overlayGroup, coords, opts = {}, { onClick = null, tooltip 
       polyOpts.strokeOpacity = opts.opacity ?? 0.92;
     }
 
-    const line = overlayGroup.add(new gmaps.Polyline(polyOpts));
-    if (onClick) {
-      line.addListener('click', (ev) => {
-        if (ev?.stop) ev.stop();
-        onClick(ev);
-      });
-    }
-    return line;
+    return overlayGroup.add(new gmaps.Polyline(polyOpts));
   }
 
-  // Leaflet 分支
+  // Leaflet 分支：僅於具備 tooltip 時保留懸停提示，點擊折線不彈出交通視窗
   const L = getLeafletLib();
   if (!L) return null;
-  const line = L.polyline(coords, opts).addTo(overlayGroup);
+  const line = L.polyline(coords, {
+    ...opts,
+    interactive: opts.interactive !== false && Boolean(tooltip),
+  }).addTo(overlayGroup);
   if (tooltip) {
     line.bindTooltip(tooltip, {
       sticky: true,
@@ -98,25 +95,23 @@ function addPolyline(overlayGroup, coords, opts = {}, { onClick = null, tooltip 
       offset: [0, -6],
     });
   }
-  if (onClick) {
-    line.on('click', onClick);
-  }
   return line;
 }
 
 /**
- * 跨引擎站點圓點繪製器
+ * 跨引擎站點圓點繪製器（僅呈現站點位置與懸停資訊，不攔截標點點擊）
  */
-function addStopDot(overlayGroup, lat, lng, { radius, color, opacity, tooltip, plainTitle, onClick }) {
+function addStopDot(overlayGroup, lat, lng, { radius, color, opacity, tooltip, plainTitle }) {
   const fillColor = getStopDotFillColor();
 
   if (overlayGroup?.isGoogle) {
     const gmaps = window.google?.maps;
     if (!gmaps) return null;
-    const dot = overlayGroup.add(
+    return overlayGroup.add(
       new gmaps.Marker({
         position: { lat, lng },
         map: overlayGroup.map,
+        clickable: false,
         zIndex: 60,
         title: plainTitle || '',
         icon: {
@@ -130,13 +125,6 @@ function addStopDot(overlayGroup, lat, lng, { radius, color, opacity, tooltip, p
         },
       })
     );
-    if (onClick) {
-      dot.addListener('click', (ev) => {
-        if (ev?.stop) ev.stop();
-        onClick(ev);
-      });
-    }
-    return dot;
   }
 
   const L = getLeafletLib();
@@ -148,12 +136,52 @@ function addStopDot(overlayGroup, lat, lng, { radius, color, opacity, tooltip, p
     fillColor,
     fillOpacity: 1,
     opacity,
+    interactive: Boolean(tooltip),
   }).addTo(overlayGroup);
   if (tooltip) {
     dot.bindTooltip(tooltip, { className: 'transit-stop-tooltip', direction: 'top', offset: [0, -6] });
   }
-  if (onClick) dot.on('click', onClick);
   return dot;
+}
+
+/**
+ * 綁定可見路線膠囊本體點擊：嚴格限定僅點中膠囊範圍且非平移拖曳才開啟交通設定，並防止穿透至底圖
+ */
+function bindRoutePillTap(pillEl, onClick) {
+  if (!pillEl) return;
+  let downX = 0;
+  let downY = 0;
+  let moved = false;
+
+  pillEl.addEventListener(
+    'pointerdown',
+    (ev) => {
+      downX = ev.clientX;
+      downY = ev.clientY;
+      moved = false;
+    },
+    { passive: true }
+  );
+  pillEl.addEventListener(
+    'pointermove',
+    (ev) => {
+      if (!moved && Math.hypot(ev.clientX - downX, ev.clientY - downY) > 8) {
+        moved = true;
+      }
+    },
+    { passive: true }
+  );
+  pillEl.addEventListener('dblclick', (ev) => ev.stopPropagation());
+  pillEl.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    recordOverlayTap(ev.clientX, ev.clientY);
+    hideBasemapPoiPopover();
+    if (moved) {
+      moved = false;
+      return;
+    }
+    if (typeof onClick === 'function') onClick(ev);
+  });
 }
 
 /**
@@ -173,15 +201,8 @@ function addRoutePill(overlayGroup, midPt, pillHtml, zIndex, onClick) {
         pane: 'overlayMouseTarget',
       })
     );
-    const el = overlay.getElement();
-    window.google?.maps?.OverlayView?.preventMapHitsFrom?.(el);
-    ['mousedown', 'pointerdown', 'pointerup', 'touchstart', 'touchend', 'dblclick'].forEach((evtName) => {
-      el.addEventListener(evtName, (ev) => ev.stopPropagation());
-    });
-    el.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      if (typeof onClick === 'function') onClick(ev);
-    });
+    const pillEl = overlay.getElement()?.querySelector('.route-pill-marker');
+    bindRoutePillTap(pillEl, onClick);
     return overlay;
   }
 
@@ -191,7 +212,8 @@ function addRoutePill(overlayGroup, midPt, pillHtml, zIndex, onClick) {
     icon: L.divIcon({ html: pillHtml, className: 'route-label-icon', iconSize: [0, 0], iconAnchor: [0, 0] }),
     zIndexOffset: zIndex,
   }).addTo(overlayGroup);
-  if (onClick) pillMarker.on('click', onClick);
+  const pillEl = pillMarker.getElement()?.querySelector('.route-pill-marker');
+  bindRoutePillTap(pillEl, onClick);
   return pillMarker;
 }
 
@@ -272,7 +294,6 @@ function drawSegmentedTransitRoute(overlayGroup, day, safeDayColor, pinA, pinB, 
           lineJoin: 'round',
         },
         {
-          onClick: openEdit,
           tooltip: walkTip,
           zIndex: 20,
         }
@@ -329,7 +350,7 @@ function drawSegmentedTransitRoute(overlayGroup, day, safeDayColor, pinA, pinB, 
           lineCap: 'round',
           lineJoin: 'round',
         },
-        { onClick: openEdit, tooltip: tipParts.join(' · '), zIndex: 26 }
+        { tooltip: tipParts.join(' · '), zIndex: 26 }
       );
     }
 
@@ -348,7 +369,6 @@ function drawSegmentedTransitRoute(overlayGroup, day, safeDayColor, pinA, pinB, 
         opacity: isActive ? 1 : 0.72,
         tooltip: `${escapeHTML(seg.vehicleEmoji || '🚆')} ${escapeHTML(role)}：${escapeHTML(stop.name || '站點')}${escapeHTML(timeSuffix)}`,
         plainTitle,
-        onClick: openEdit,
       });
     });
   });
@@ -382,14 +402,14 @@ function drawSegmentedTransitRoute(overlayGroup, day, safeDayColor, pinA, pinB, 
 
   const durStr = formatDurationZh(t.duration);
   const pillHtml = `
-    <div class="route-pill-marker inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-owl-panel/95 backdrop-blur-sm shadow-float border text-xs font-bold text-owl-text whitespace-nowrap cursor-pointer" style="border-color:${safeDayColor}; transform: translate(-50%, -50%);">
+    <div class="route-pill-marker w-max pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-owl-panel/95 backdrop-blur-sm shadow-float border text-xs font-bold text-owl-text whitespace-nowrap cursor-pointer" style="border-color:${safeDayColor}; transform: translate(-50%, -50%);">
       <span class="text-sm leading-none">${escapeHTML(info.emoji)}</span>
       ${transitBadges || `<span>${escapeHTML(info.mapPill)}</span>`}
       ${transitBadges && durStr ? `<span class="text-[11px] font-extrabold text-owl-primaryDeep tabular-nums-strict">${escapeHTML(durStr)}</span>` : ''}
     </div>
   `;
 
-  addRoutePill(overlayGroup, midPt, pillHtml, isActive ? 430 : 95, openEdit);
+  addRoutePill(overlayGroup, midPt, pillHtml, isActive ? 230 : 95, openEdit);
 }
 
 /**
@@ -434,16 +454,16 @@ export function drawRouteSegmentOnMap(overlayGroup, day, pinA, pinB, pinIdx, isA
         dashArray: '4, 7',
         lineCap: 'round',
       },
-      { onClick: openEdit, zIndex: 12 }
+      { zIndex: 12 }
     );
 
     const midPt = getPolylineMidpoint(dashCoords);
     const pillHtml = `
-      <div class="route-pill-marker inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-owl-softBg/95 border border-owl-border shadow-sm text-xs font-bold text-owl-subtext whitespace-nowrap cursor-pointer" style="transform: translate(-50%, -50%);">
+      <div class="route-pill-marker w-max pointer-events-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-owl-softBg/95 border border-owl-border shadow-sm text-xs font-bold text-owl-subtext whitespace-nowrap cursor-pointer" style="transform: translate(-50%, -50%);">
         <span>${escapeHTML(info.mapPill)}</span>
       </div>
     `;
-    addRoutePill(overlayGroup, midPt, pillHtml, isActive ? 410 : 80, openEdit);
+    addRoutePill(overlayGroup, midPt, pillHtml, isActive ? 210 : 80, openEdit);
     return;
   }
 
@@ -480,7 +500,7 @@ export function drawRouteSegmentOnMap(overlayGroup, day, pinA, pinB, pinIdx, isA
           lineCap: 'round',
           lineJoin: 'round',
         },
-        { onClick: openEdit, tooltip: escapeHTML(info.mapPill), zIndex: 22 }
+        { tooltip: escapeHTML(info.mapPill), zIndex: 22 }
       );
 
       drawPinAccessConnector(overlayGroup, pinA, transitCoords[0], isActive);
@@ -510,19 +530,19 @@ export function drawRouteSegmentOnMap(overlayGroup, day, pinA, pinB, pinIdx, isA
           dashArray: '6, 8',
           lineCap: 'round',
         },
-        { onClick: openEdit, zIndex: 16 }
+        { zIndex: 16 }
       );
     }
 
     const midPt = getPolylineMidpoint(transitCoords);
     const isEmpty = info.kind === 'transit-empty';
     const pillHtml = `
-      <div class="route-pill-marker inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${isEmpty ? 'bg-owl-softBg/95 text-owl-subtext border-owl-border' : 'bg-owl-panel/95 text-owl-text'} backdrop-blur-sm shadow-float border text-xs font-bold whitespace-nowrap cursor-pointer" style="${isEmpty ? '' : `border-color:${safeDayColor};`} transform: translate(-50%, -50%);">
+      <div class="route-pill-marker w-max pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${isEmpty ? 'bg-owl-softBg/95 text-owl-subtext border-owl-border' : 'bg-owl-panel/95 text-owl-text'} backdrop-blur-sm shadow-float border text-xs font-bold whitespace-nowrap cursor-pointer" style="${isEmpty ? '' : `border-color:${safeDayColor};`} transform: translate(-50%, -50%);">
         <span class="w-2 h-2 rounded-full shrink-0" style="background:${safeDayColor}; opacity:${isEmpty ? 0.55 : 1};"></span>
         <span>${escapeHTML(info.mapPill)}</span>
       </div>
     `;
-    addRoutePill(overlayGroup, midPt, pillHtml, isActive ? 420 : 90, openEdit);
+    addRoutePill(overlayGroup, midPt, pillHtml, isActive ? 220 : 90, openEdit);
     return;
   }
 
@@ -547,16 +567,16 @@ export function drawRouteSegmentOnMap(overlayGroup, day, pinA, pinB, pinIdx, isA
         dashArray: '3, 7',
         lineCap: 'round',
       },
-      { onClick: openEdit, zIndex: 10 }
+      { zIndex: 10 }
     );
 
     const midPt = getPolylineMidpoint(guideCoords);
     const pillHtml = `
-      <div class="route-pill-marker inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-owl-panel/95 border border-owl-border shadow-sm text-xs font-bold text-owl-subtext whitespace-nowrap cursor-pointer" style="transform: translate(-50%, -50%);">
+      <div class="route-pill-marker w-max pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-owl-panel/95 border border-owl-border shadow-sm text-xs font-bold text-owl-subtext whitespace-nowrap cursor-pointer" style="transform: translate(-50%, -50%);">
         <span>${escapeHTML(info.mapPill)}</span>
       </div>
     `;
-    addRoutePill(overlayGroup, midPt, pillHtml, isActive ? 415 : 85, openEdit);
+    addRoutePill(overlayGroup, midPt, pillHtml, isActive ? 215 : 85, openEdit);
     return;
   }
 
@@ -586,7 +606,7 @@ export function drawRouteSegmentOnMap(overlayGroup, day, pinA, pinB, pinIdx, isA
       lineCap: 'round',
       lineJoin: 'round',
     },
-    { onClick: openEdit, zIndex: 20 }
+    { zIndex: 20 }
   );
 
   // 若標點位於公園／建築內，補上極輕量短接入點線
@@ -595,10 +615,10 @@ export function drawRouteSegmentOnMap(overlayGroup, day, pinA, pinB, pinIdx, isA
 
   const midPt = getPolylineMidpoint(roadCoords);
   const pillHtml = `
-    <div class="route-pill-marker inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-owl-panel/95 backdrop-blur-sm shadow-float border text-xs font-bold text-owl-text whitespace-nowrap cursor-pointer" style="border-color: ${safeDayColor}; transform: translate(-50%, -50%);">
+    <div class="route-pill-marker w-max pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-owl-panel/95 backdrop-blur-sm shadow-float border text-xs font-bold text-owl-text whitespace-nowrap cursor-pointer" style="border-color: ${safeDayColor}; transform: translate(-50%, -50%);">
       <span class="w-2 h-2 rounded-full shrink-0" style="background:${safeDayColor};"></span>
       <span>${escapeHTML(info.mapPill)}</span>
     </div>
   `;
-  addRoutePill(overlayGroup, midPt, pillHtml, isActive ? 420 : 90, openEdit);
+  addRoutePill(overlayGroup, midPt, pillHtml, isActive ? 220 : 90, openEdit);
 }
