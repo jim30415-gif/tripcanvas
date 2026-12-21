@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
+  applySelectedEntryToGroup,
   buildChildSpotMarkerHtml,
   buildPinMarkerHtml,
+  clearSelectedColocatedPinEntries,
   computeDefaultChildOffsets,
   groupColocatedVisiblePins,
 } from '../src/map/pinRenderer.js';
@@ -160,7 +162,8 @@ test('buildPinMarkerHtml renders clean single-visit marker and wraps safely when
   const [sixGroup] = groupColocatedVisiblePins(sixDays, 'd-1');
   const sixHtml = buildPinMarkerHtml(sixGroup);
   assert.match(sixHtml, /pin-badge-row[^>]*flex-wrap[^>]*rounded-2xl/);
-  assert.equal((sixHtml.match(/pin-visit-badge/g) || []).length, 6);
+  assert.equal((sixHtml.match(/data-pin-day-id="/g) || []).length, 6);
+  assert.equal((sixHtml.match(/pin-visit-badge-active/g) || []).length, 1);
 });
 
 test('leftPanel places reorder drag-handle on the far right and disables mobile touch drag on card body', () => {
@@ -276,4 +279,58 @@ test('normalizeState sanitizes and persists pin.childSpots with custom coordinat
   assert.equal(children[1].customPosition, true);
   assert.equal(children[1].lat, 25.031);
   assert.equal(children[1].lng, 121.536);
+});
+
+test('applySelectedEntryToGroup switches co-located pin node color, image, title, active badge, and childSpots', () => {
+  clearSelectedColocatedPinEntries();
+  const day1 = makeDay('day-1', 'Day 1 · 抵達', '#9A7B5C', [
+    makePin('p1', '金澤站（寄放行李）', 36.578, 136.648, {
+      image: { type: 'preset', value: 'station' },
+      childSpots: [{ id: 'c-lockers', name: '置物櫃區', notes: '' }],
+    }),
+    makePin('p2', '金澤站（吃拉麵）', 36.57801, 136.64801, {
+      image: { type: 'preset', value: 'ramen' },
+      childSpots: [],
+    }),
+  ]);
+  const day2 = makeDay('day-2', 'Day 2 · 搭車', '#4F6F57', [
+    makePin('p3', '金澤站（東口搭巴士）', 36.578, 136.648, {
+      image: null,
+      childSpots: [
+        { id: 'c-bus1', name: '7號乘車處', notes: '' },
+        { id: 'c-coffee', name: '站前咖啡', notes: '' },
+      ],
+    }),
+  ]);
+
+  const [group] = groupColocatedVisiblePins([day1, day2], 'day-1');
+  assert.equal(group.entries.length, 3);
+  assert.equal(group.primary.pin.id, 'p1');
+  assert.equal(group.primaryColor, '#9A7B5C');
+  assert.deepEqual(group.displayImage, { type: 'preset', value: 'station' });
+  assert.equal(group.childEntries.length, 1);
+
+  // 切換至同一天第 2 站（不同圖片、無子景點）
+  applySelectedEntryToGroup(group, group.entries[1]);
+  assert.equal(group.primary.pin.id, 'p2');
+  assert.deepEqual(group.displayImage, { type: 'preset', value: 'ramen' });
+  assert.equal(group.childEntries.length, 0);
+  const htmlP2 = buildPinMarkerHtml(group, { unlocked: true, switched: true });
+  assert.match(htmlP2, /pin-switched-node/);
+  assert.match(htmlP2, /金澤站（吃拉麵）/);
+  assert.match(htmlP2, /data-pin-id="p2"[\s\S]*aria-pressed="true"[\s\S]*pin-visit-badge-active/);
+  assert.match(htmlP2, /Day 1 #2/);
+
+  // 切換至不同天 Day 2 第 1 站（綠框、保留群組拍立得底圖、切換為 Day 2 專屬 2 個子景點）
+  applySelectedEntryToGroup(group, group.entries[2]);
+  assert.equal(group.primary.pin.id, 'p3');
+  assert.equal(group.primaryColor, '#4F6F57');
+  assert.deepEqual(group.displayImage, { type: 'preset', value: 'station' });
+  assert.equal(group.childEntries.length, 2);
+  const htmlP3 = buildPinMarkerHtml(group, { unlocked: true });
+  assert.match(htmlP3, /金澤站（東口搭巴士）/);
+  assert.match(htmlP3, /border: 3px solid #4F6F57;/);
+  assert.match(htmlP3, /data-pin-id="p3"[\s\S]*aria-pressed="true"[\s\S]*pin-visit-badge-active/);
+  assert.match(htmlP3, /Day 2 #1/);
+  assert.match(htmlP3, /pin-mother-badge[\s\S]*2/);
 });

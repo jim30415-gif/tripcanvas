@@ -1028,7 +1028,7 @@ function bindGlobalEvents() {
     onTripSwitched: (shouldRefit) => {
       cancelChildSpotMapPick(false);
       closeChildSpotPreviewModal();
-      clearUnlockedPinState();
+      clearUnlockedPinState({ resetSelection: true });
       renderAll();
       if (shouldRefit) {
         triggerBackgroundResolve(true);

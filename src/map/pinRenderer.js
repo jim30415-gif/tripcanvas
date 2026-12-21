@@ -14,6 +14,7 @@ let activeRepositionCount = 0;
 let unlockedPinKey = null;
 let justUnlockedPinKey = null;
 let activeUnlockedController = null;
+const selectedPinKeyByGroup = new Map();
 const renderedControllers = [];
 
 export function wasPinRecentlyDragged() {
@@ -32,14 +33,28 @@ export function makePinKey(dayId, pinId) {
   return `${dayId || ''}:${pinId || ''}`;
 }
 
+function makeGroupSignature(entries) {
+  return (entries || [])
+    .map((e) => makePinKey(e.day?.id, e.pin?.id))
+    .sort()
+    .join('|');
+}
+
 function groupMatchesPinKey(group, pinKey) {
   if (!pinKey || !group?.entries?.length) return false;
   return group.entries.some((e) => makePinKey(e.day?.id, e.pin?.id) === pinKey);
 }
 
-export function clearUnlockedPinState() {
+export function clearSelectedColocatedPinEntries() {
+  selectedPinKeyByGroup.clear();
+}
+
+export function clearUnlockedPinState({ resetSelection = false } = {}) {
   unlockedPinKey = null;
   justUnlockedPinKey = null;
+  if (resetSelection) {
+    selectedPinKeyByGroup.clear();
+  }
   if (activeUnlockedController) {
     const prev = activeUnlockedController;
     activeUnlockedController = null;
@@ -54,6 +69,10 @@ export function unlockPinOnMap(dayId, pinId, { animate = true } = {}) {
 
   const targetCtrl = renderedControllers.find((c) => groupMatchesPinKey(c.group, key));
   if (targetCtrl) {
+    const matchedEntry = targetCtrl.group.entries.find((e) => makePinKey(e.day?.id, e.pin?.id) === key);
+    if (matchedEntry && targetCtrl.group.entries.length > 1) {
+      targetCtrl.selectEntry(matchedEntry, { animateSwitch: false });
+    }
     if (activeUnlockedController && activeUnlockedController !== targetCtrl) {
       activeUnlockedController.setUnlocked(false, { animate: false });
     }
@@ -156,9 +175,51 @@ export function computeDefaultChildOffsets(count) {
   return offsets;
 }
 
+function buildChildEntriesForEntry(entry) {
+  const list = Array.isArray(entry?.pin?.childSpots) ? entry.pin.childSpots : [];
+  const result = [];
+  const seen = new Set();
+  list.forEach((child, childIndex) => {
+    if (!child || !child.name || seen.has(child.id)) return;
+    seen.add(child.id);
+    result.push({
+      day: entry.day,
+      pin: entry.pin,
+      color: entry.color,
+      child,
+      childIndex,
+    });
+  });
+  return result;
+}
+
+/**
+ * 將群組目前的顯示焦點切換至指定的造訪節點（同步更新拍立得圖片、代表色、名稱與所屬子景點）
+ */
+export function applySelectedEntryToGroup(group, targetEntry) {
+  if (!group || !targetEntry) return group;
+  const fallbackImgHolder =
+    group.entries.find((e) => e.isActive && e.pin.image) ||
+    group.entries.find((e) => e.pin.image) ||
+    null;
+  const imageOwner = targetEntry.pin.image ? targetEntry : fallbackImgHolder || targetEntry;
+  const childEntries = buildChildEntriesForEntry(targetEntry);
+
+  group.primary = targetEntry;
+  group.primaryKey = makePinKey(targetEntry.day?.id, targetEntry.pin?.id);
+  group.primaryColor = targetEntry.color;
+  group.displayImage = imageOwner?.pin?.image || null;
+  group.imageOwnerEntry = imageOwner;
+  group.childEntries = childEntries;
+  group.hasChildren = childEntries.length > 0;
+  group.lat = targetEntry.pin.lat;
+  group.lng = targetEntry.pin.lng;
+  return group;
+}
+
 /**
  * 將所有可見天數中「相同地點（同 placeId、距離 <= 18m、或 45m 內同名）」的標點彙整成群組，
- * 同時彙整母景點下的子景點清單（childEntries），以便在地圖點擊時展開母子節點。
+ * 並支援記憶同地點目前切換檢視的節點與該節點專屬子景點。
  */
 export function groupColocatedVisiblePins(visibleDays, activeDayId = '') {
   const groups = [];
@@ -181,63 +242,50 @@ export function groupColocatedVisiblePins(visibleDays, activeDayId = '') {
 
   return groups.map((group) => {
     group.entries.sort((a, b) => a.dayIndex - b.dayIndex || a.pinIndex - b.pinIndex);
-    const primary = group.entries.find((e) => e.isActive) || group.entries[0];
-    const imageHolder =
-      group.entries.find((e) => e.isActive && e.pin.image) ||
-      group.entries.find((e) => e.pin.image) ||
-      null;
+    const groupSignature = makeGroupSignature(group.entries);
+    const savedKey = selectedPinKeyByGroup.get(groupSignature);
+    const selectedEntry =
+      (savedKey && group.entries.find((e) => makePinKey(e.day?.id, e.pin?.id) === savedKey)) ||
+      group.entries.find((e) => e.isActive) ||
+      group.entries[0];
+
     const hasActive = group.entries.some((e) => e.isActive);
     const maxPinIdx = group.entries.reduce((m, e) => Math.max(m, e.pinIndex), 0);
+    const anyHasChildren = group.entries.some((e) => Array.isArray(e.pin?.childSpots) && e.pin.childSpots.length > 0);
 
-    // 彙整群組內所有母景點的子景點（目前編輯天數優先）
-    const orderedForChildren = [
-      ...group.entries.filter((e) => e.isActive),
-      ...group.entries.filter((e) => !e.isActive),
-    ];
-    const childEntries = [];
-    const seenChildIds = new Set();
-    for (const entry of orderedForChildren) {
-      const list = Array.isArray(entry.pin?.childSpots) ? entry.pin.childSpots : [];
-      list.forEach((child, childIndex) => {
-        if (!child || !child.name || seenChildIds.has(child.id)) return;
-        seenChildIds.add(child.id);
-        childEntries.push({
-          day: entry.day,
-          pin: entry.pin,
-          color: entry.color,
-          child,
-          childIndex,
-        });
-      });
-    }
-
-    return {
+    const built = {
+      groupSignature,
       entries: group.entries,
-      primary,
-      displayImage: imageHolder?.pin?.image || null,
-      imageOwnerEntry: imageHolder || primary,
-      primaryColor: primary.color,
       hasActive,
-      childEntries,
-      hasChildren: childEntries.length > 0,
-      lat: primary.pin.lat,
-      lng: primary.pin.lng,
-      baseZIndex: (hasActive ? 500 : 100) + maxPinIdx + (group.entries.length > 1 ? 20 : 0) + (childEntries.length > 0 ? 10 : 0),
+      baseZIndex:
+        (hasActive ? 500 : 100) +
+        maxPinIdx +
+        (group.entries.length > 1 ? 20 : 0) +
+        (anyHasChildren ? 10 : 0),
     };
+    return applySelectedEntryToGroup(built, selectedEntry);
   });
 }
 
-function buildVisitBadgeHtml(entry, { sizeClass = 'w-6 h-6', ringClass = 'ring-2 ring-owl-card shadow-md' } = {}) {
+function buildVisitBadgeHtml(
+  entry,
+  { sizeClass = 'w-6 h-6', ringClass = 'ring-2 ring-owl-card shadow-md', isSelected = false } = {}
+) {
   const dayLabel = entry.day?.name || `Day ${entry.dayIndex + 1}`;
-  const tooltip = `${dayLabel} · 第 ${entry.pinIndex + 1} 站 · ${entry.pin.name}`;
+  const childLen = Array.isArray(entry.pin?.childSpots) ? entry.pin.childSpots.length : 0;
+  const childSuffix = childLen > 0 ? `（含 ${childLen} 個子景點）` : '';
+  const actionHint = isSelected ? '目前檢視中，再點開啟編輯' : '點擊切換至此節點';
+  const tooltip = `${dayLabel} · 第 ${entry.pinIndex + 1} 站 · ${entry.pin.name}${childSuffix}（${actionHint}）`;
+  const activeClass = isSelected ? 'pin-visit-badge-active' : '';
   return `
     <button
       type="button"
       data-pin-day-id="${escapeHTML(entry.day.id)}"
       data-pin-id="${escapeHTML(entry.pin.id)}"
+      aria-pressed="${isSelected ? 'true' : 'false'}"
       title="${escapeHTML(tooltip)}"
-      aria-label="${escapeHTML(`選擇 ${tooltip}`)}"
-      class="pin-visit-badge ${sizeClass} rounded-full text-white text-xs font-extrabold flex items-center justify-center ${ringClass} cursor-pointer shrink-0"
+      aria-label="${escapeHTML(`切換至 ${dayLabel} 第 ${entry.pinIndex + 1} 站 ${entry.pin.name}`)}"
+      class="pin-visit-badge ${activeClass} ${sizeClass} rounded-full text-white text-xs font-extrabold flex items-center justify-center ${ringClass} cursor-pointer shrink-0"
       style="background:${entry.color};"
     >
       ${entry.pinIndex + 1}
@@ -245,9 +293,20 @@ function buildVisitBadgeHtml(entry, { sizeClass = 'w-6 h-6', ringClass = 'ring-2
   `;
 }
 
-function buildUnlockActionBarHtml({ hasImg, hasChildren }) {
+function buildUnlockActionBarHtml({ hasImg, hasChildren, isMulti = false, primary = null }) {
+  let nodeTagHtml = '';
+  if (isMulti && primary) {
+    const shortDay = (primary.day?.name || `Day ${primary.dayIndex + 1}`).split(/[·•]/)[0].trim();
+    nodeTagHtml = `
+      <span class="pin-unlock-node-tag" title="目前顯示：${escapeHTML(primary.day?.name || '')} 第 ${primary.pinIndex + 1} 站">
+        <span class="pin-unlock-node-dot" style="background:${primary.color};"></span>
+        <span>${escapeHTML(shortDay)} #${primary.pinIndex + 1}</span>
+      </span>
+    `;
+  }
   return `
     <div class="pin-unlock-bar" role="toolbar" aria-label="已解鎖標點操作">
+      ${nodeTagHtml}
       <button type="button" class="btn-pin-edit pin-unlock-action" title="開啟標點詳細編輯">
         <i data-lucide="pencil" class="w-3 h-3 shrink-0"></i>
         <span>編輯</span>
@@ -286,9 +345,10 @@ function buildMotherBadgeHtml(childCount, color) {
   `;
 }
 
-export function buildPinMarkerHtml(group, { unlocked = false, justUnlocked = false } = {}) {
+export function buildPinMarkerHtml(group, { unlocked = false, justUnlocked = false, switched = false } = {}) {
   const entries = group.entries;
   const primary = group.primary;
+  const primaryKey = makePinKey(primary?.day?.id, primary?.pin?.id);
   const color = group.primaryColor;
   const displayImage = group.displayImage;
   const hasImg = Boolean(displayImage);
@@ -299,12 +359,14 @@ export function buildPinMarkerHtml(group, { unlocked = false, justUnlocked = fal
   const stateClasses = [
     unlocked ? 'pin-unlocked' : '',
     justUnlocked ? 'pin-just-unlocked' : '',
+    switched ? 'pin-switched-node' : '',
+    isMulti ? 'pin-is-multi' : '',
     hasChildren ? 'pin-is-mother' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
-  const unlockBarHtml = buildUnlockActionBarHtml({ hasImg, hasChildren });
+  const unlockBarHtml = buildUnlockActionBarHtml({ hasImg, hasChildren, isMulti, primary });
   const motherBadgeHtml = buildMotherBadgeHtml(childCount, color);
   const imgZoomCornerHtml = hasImg
     ? `<button type="button" class="btn-pin-view-image pin-image-zoom-corner" title="點擊查看完整圖案" aria-label="查看 ${escapeHTML(primary.pin.name)} 完整圖案">
@@ -318,16 +380,17 @@ export function buildPinMarkerHtml(group, { unlocked = false, justUnlocked = fal
         buildVisitBadgeHtml(entry, {
           sizeClass: hasImg ? 'w-6 h-6' : 'w-7 h-7',
           ringClass: hasImg ? 'ring-2 ring-owl-card shadow-md' : 'shadow-xs',
+          isSelected: makePinKey(entry.day?.id, entry.pin?.id) === primaryKey,
         })
       )
       .join('');
     const wraps = entries.length > 5;
     const imgRowLayout = wraps
-      ? 'flex flex-wrap items-center justify-center gap-1 w-[148px]'
-      : 'flex flex-nowrap items-center justify-center gap-1 whitespace-nowrap';
+      ? 'flex flex-wrap items-center justify-center gap-1.5 w-[156px]'
+      : 'flex flex-nowrap items-center justify-center gap-1.5 whitespace-nowrap';
     const pillRowLayout = wraps
-      ? 'flex flex-wrap items-center justify-center gap-1 w-[168px] rounded-2xl'
-      : 'flex flex-nowrap items-center justify-center gap-1 whitespace-nowrap rounded-full';
+      ? 'flex flex-wrap items-center justify-center gap-1.5 w-[176px] rounded-2xl'
+      : 'flex flex-nowrap items-center justify-center gap-1.5 whitespace-nowrap rounded-full';
 
     return hasImg
       ? `
@@ -353,7 +416,7 @@ export function buildPinMarkerHtml(group, { unlocked = false, justUnlocked = fal
       : `
         <div class="pin-marker-wrap w-max select-none flex flex-col items-center cursor-pointer ${stateClasses}" style="transform: translate(-50%, -88%);">
           <span class="pin-drag-hint hidden mb-1 px-2.5 py-0.5 rounded-full bg-owl-darkTop/95 text-owl-cream text-[11px] font-bold shadow-md whitespace-nowrap">拖曳調整位置</span>
-          <div class="pin-bubble-frame pin-badge-row relative ${pillRowLayout} p-1 bg-owl-card shadow-float border-2" style="border-color:${color};">
+          <div class="pin-bubble-frame pin-badge-row relative ${pillRowLayout} p-1.5 bg-owl-card shadow-float border-2" style="border-color:${color};">
             ${badgesHtml}
             ${motherBadgeHtml}
           </div>
@@ -893,12 +956,54 @@ function bindPinInteractions(
     });
   };
 
+  const replaceMarkerWrap = ({ unlocked, justUnlocked = false, switched = false }) => {
+    const oldWrap = el.querySelector('.pin-marker-wrap');
+    const html = buildPinMarkerHtml(group, { unlocked, justUnlocked, switched }).trim();
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    const nextWrap = tpl.content.firstElementChild;
+    if (!nextWrap) return null;
+    if (oldWrap) {
+      oldWrap.replaceWith(nextWrap);
+    } else {
+      el.prepend(nextWrap);
+    }
+    refreshIcons(nextWrap);
+    if (justUnlocked || switched) {
+      nextWrap.addEventListener(
+        'animationend',
+        () => {
+          nextWrap.classList.remove('pin-just-unlocked', 'pin-switched-node');
+        },
+        { once: true }
+      );
+    }
+    return nextWrap;
+  };
+
+  const selectEntry = (nextEntry, { animateSwitch = true } = {}) => {
+    if (!nextEntry) return;
+    const nextKey = makePinKey(nextEntry.day?.id, nextEntry.pin?.id);
+    if (group.groupSignature) {
+      selectedPinKeyByGroup.set(group.groupSignature, nextKey);
+    }
+    applySelectedEntryToGroup(group, nextEntry);
+    dragTargetEntry = nextEntry;
+    if (isUnlocked) {
+      unlockedPinKey = nextKey;
+    }
+    replaceMarkerWrap({ unlocked: isUnlocked, switched: animateSwitch && isUnlocked });
+    if (isUnlocked) {
+      expandChildrenIfMother();
+    }
+  };
+
   const setUnlocked = (nextUnlocked, { animate = false } = {}) => {
     isUnlocked = Boolean(nextUnlocked);
     const wrap = el.querySelector('.pin-marker-wrap');
     if (wrap) {
       wrap.classList.toggle('pin-unlocked', isUnlocked);
-      wrap.classList.remove('pin-just-unlocked');
+      wrap.classList.remove('pin-just-unlocked', 'pin-switched-node');
       if (isUnlocked && animate) {
         // 強制重排確保跳動解鎖動畫俐落觸發
         void wrap.offsetWidth;
@@ -921,6 +1026,7 @@ function bindPinInteractions(
 
   const controller = {
     group,
+    selectEntry,
     setUnlocked,
     destroy: () => {
       finishReposition(false, { skipResetPos: true });
@@ -942,19 +1048,26 @@ function bindPinInteractions(
       return;
     }
 
-    // 1) 尚未解鎖：點擊先以跳動動畫解鎖（若為母景點同時展開子景點），絕不誤開編輯或誤拉動
+    const clickedBadge = ev?.target?.closest?.('.pin-visit-badge');
+    const clickedEntry = resolveTargetEntryFromDomTarget(ev?.target, group);
+    const currentKey = makePinKey(group.primary?.day?.id, group.primary?.pin?.id);
+    const clickedKey = makePinKey(clickedEntry?.day?.id, clickedEntry?.pin?.id);
+
+    // 1) 尚未解鎖：若點選上方不同編號圈圈，同步切換至該節點並播放跳動解鎖動畫（母景點亦同步展開對應子景點）
     if (!isUnlocked) {
-      const target = resolveTargetEntryFromDomTarget(ev?.target, group);
+      if (clickedBadge && clickedKey !== currentKey) {
+        selectEntry(clickedEntry, { animateSwitch: false });
+      }
       if (activeUnlockedController && activeUnlockedController !== controller) {
         activeUnlockedController.setUnlocked(false, { animate: false });
       }
-      unlockedPinKey = makePinKey(target.day.id, target.pin.id);
+      unlockedPinKey = clickedKey;
       activeUnlockedController = controller;
       setUnlocked(true, { animate: true });
       return;
     }
 
-    // 2) 已解鎖狀態：依點擊部位分流（收合 / 查看大圖 / 開啟編輯）
+    // 2) 已解鎖狀態：依點擊部位分流（收合 / 查看大圖 / 切換同地點其他節點 / 開啟編輯）
     if (ev?.target?.closest?.('.btn-pin-collapse')) {
       clearUnlockedPinState();
       return;
@@ -968,9 +1081,14 @@ function bindPinInteractions(
       return;
     }
 
+    // 同地點多節點：點擊非目前檢視中的編號圈圈，於原地即時切換節點卡片、代表色與專屬子景點
+    if (clickedBadge && group.entries.length > 1 && clickedKey !== currentKey) {
+      selectEntry(clickedEntry, { animateSwitch: true });
+      return;
+    }
+
     if (typeof onPinClick === 'function') {
-      const target = resolveTargetEntryFromDomTarget(ev?.target, group);
-      onPinClick(target.day.id, target.pin.id);
+      onPinClick(group.primary.day.id, group.primary.pin.id);
     }
   };
 
