@@ -235,6 +235,7 @@ test('mother pin aggregates childSpots, renders mother badge and unlock action b
 });
 
 test('normalizeState sanitizes and persists pin.childSpots with custom coordinates and safe images', () => {
+  const tinyUpload = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
   const normalized = normalizeState({
     activeDayId: 'd1',
     days: [
@@ -250,7 +251,7 @@ test('normalizeState sanitizes and persists pin.childSpots with custom coordinat
             lat: 25.0297,
             lng: 121.5356,
             childSpots: [
-              { id: 'c1', name: '  生態水池  ', notes: '水鳥區', image: { type: 'preset', value: 'lake' } },
+              { id: 'c1', name: '  生態水池  ', notes: '水鳥區', image: { type: 'upload', value: tinyUpload } },
               {
                 id: 'c2',
                 name: '兒童遊戲區',
@@ -271,7 +272,7 @@ test('normalizeState sanitizes and persists pin.childSpots with custom coordinat
   const children = normalized.days[0].pins[0].childSpots;
   assert.equal(children.length, 2);
   assert.equal(children[0].name, '生態水池');
-  assert.deepEqual(children[0].image, { type: 'preset', value: 'lake' });
+  assert.deepEqual(children[0].image, { type: 'upload', value: tinyUpload });
   assert.equal(children[0].customPosition, undefined);
 
   assert.equal(children[1].name, '兒童遊戲區');

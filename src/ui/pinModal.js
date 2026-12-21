@@ -34,15 +34,18 @@ function buildCategoryOptionsHTML(selectedId = 'other') {
   ).join('');
 }
 
-function buildChildPresetOptionsHTML(selectedKey = '') {
-  const base = `<option value="" ${!selectedKey ? 'selected' : ''}>✨ 預設圓點</option>`;
+function buildChildPresetOptionsHTML(selectedKey = '', { hasUploadedPhoto = false } = {}) {
+  const uploadedOpt = hasUploadedPhoto
+    ? `<option value="__uploaded__" selected>📷 已上傳照片</option>`
+    : '';
+  const base = `<option value="" ${!selectedKey && !hasUploadedPhoto ? 'selected' : ''}>✨ 預設圓點</option>`;
   const arts = Object.entries(PRESET_ARTWORKS)
     .map(
       ([key, art]) =>
         `<option value="${escapeHTML(key)}" ${selectedKey === key ? 'selected' : ''}>${escapeHTML(art.name)}</option>`
     )
     .join('');
-  return base + arts;
+  return uploadedOpt + base + arts;
 }
 
 function populateNewChildPresetSelect() {
@@ -50,6 +53,24 @@ function populateNewChildPresetSelect() {
   if (!sel || sel.dataset.populated === '1') return;
   sel.innerHTML = buildChildPresetOptionsHTML('');
   sel.dataset.populated = '1';
+}
+
+function renderNewChildPhotoPreview() {
+  const wrap = document.getElementById('new-childspot-photo-preview-wrap');
+  const btn = document.getElementById('btn-preview-new-childspot-photo');
+  const label = document.getElementById('label-new-childspot-photo');
+  const img = editingPinContext?.draftNewChildImage;
+
+  if (!wrap || !btn) return;
+  if (img) {
+    btn.innerHTML = renderImageContent(img, 'w-full h-full');
+    wrap.classList.remove('hidden');
+    if (label) label.textContent = '更換照片';
+  } else {
+    btn.innerHTML = '';
+    wrap.classList.add('hidden');
+    if (label) label.textContent = '上傳照片';
+  }
 }
 
 function renderCustomCategorySuggestions() {
@@ -164,6 +185,7 @@ function renderDetailChildSpots() {
   listEl.innerHTML = spots
     .map((child, idx) => {
       const presetKey = child.image?.type === 'preset' ? child.image.value : '';
+      const hasUploadedPhoto = Boolean(child.image && child.image.type !== 'preset');
       const hasCustomPos = Boolean(child.customPosition && Number.isFinite(child.lat) && Number.isFinite(child.lng));
       const posLabel = hasCustomPos
         ? `📍 自訂 (${Number(child.lat).toFixed(4)}, ${Number(child.lng).toFixed(4)})`
@@ -174,24 +196,35 @@ function renderDetailChildSpots() {
           <div class="flex items-center gap-2">
             ${
               child.image
-                ? `<button type="button" data-preview-child-idx="${idx}" title="點擊查看完整圖案" class="btn-preview-child-img w-9 h-9 rounded-lg overflow-hidden border border-owl-cardBorder bg-owl-canvas shrink-0 cursor-zoom-in">
+                ? `<button type="button" data-preview-child-idx="${idx}" title="點擊查看完整圖案" class="btn-preview-child-img w-10 h-10 rounded-xl overflow-hidden border border-owl-cardBorder bg-owl-canvas shrink-0 cursor-zoom-in">
                     ${renderImageContent(child.image, 'w-full h-full')}
                   </button>`
-                : `<span class="w-9 h-9 rounded-lg border border-dashed border-owl-border bg-owl-softBg/60 text-[#4F6F57] dark:text-[#9FD0AB] flex items-center justify-center shrink-0">
-                    <i data-lucide="sparkles" class="w-4 h-4"></i>
-                  </span>`
+                : `<label title="點擊上傳此子景點照片" class="w-10 h-10 rounded-xl border border-dashed border-owl-border hover:border-owl-primary bg-owl-softBg/60 hover:bg-owl-softBg text-owl-subtext hover:text-owl-primaryDeep flex items-center justify-center shrink-0 cursor-pointer transition">
+                    <i data-lucide="image-plus" class="w-4 h-4"></i>
+                    <input type="file" accept="image/*" data-child-idx="${idx}" class="sr-only childspot-file-input" />
+                  </label>`
             }
             <input type="text" maxlength="80" data-child-idx="${idx}" data-field="name" aria-label="子景點名稱" value="${escapeHTML(child.name)}" placeholder="子景點名稱" class="childspot-input flex-1 min-w-0 bg-white dark:bg-owl-canvas px-2.5 py-1.5 rounded-lg border border-owl-border text-sm font-bold text-owl-text focus:outline-none focus:ring-2 focus:ring-owl-primary/35" />
-            <select data-child-idx="${idx}" data-field="preset" title="選擇子景點圖示" aria-label="子景點圖示" class="childspot-input bg-owl-softBg/70 hover:bg-owl-softBg px-2 py-1.5 rounded-lg border border-owl-border text-xs font-bold text-owl-text focus:outline-none shrink-0 max-w-[106px]">
-              ${buildChildPresetOptionsHTML(presetKey)}
-            </select>
             <button type="button" data-del-child-idx="${idx}" aria-label="刪除此子景點" title="刪除此子景點" class="btn-del-childspot w-8 h-8 rounded-lg text-owl-muted hover:text-[#A65D57] dark:hover:text-[#E89B94] hover:bg-[#F9EDEC] dark:hover:bg-[#35201F] flex items-center justify-center shrink-0 transition">
               <i data-lucide="x" class="w-4 h-4"></i>
             </button>
           </div>
-          <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
-            <input type="text" maxlength="200" data-child-idx="${idx}" data-field="notes" aria-label="子景點備註" value="${escapeHTML(child.notes || '')}" placeholder="簡短備註（選填）" class="childspot-input flex-1 min-w-[140px] bg-white dark:bg-owl-canvas px-2.5 py-1 rounded-lg border border-owl-border text-xs text-owl-text placeholder-owl-muted focus:outline-none focus:ring-2 focus:ring-owl-primary/30" />
-            <span class="text-[11px] font-bold px-2 py-1 rounded-lg border ${hasCustomPos ? 'bg-[#EBF2EC] dark:bg-[#1D2D22] border-[#C7DCCB] dark:border-[#32523C] text-[#3E5C45] dark:text-[#9FD0AB]' : 'bg-owl-softBg/70 border-owl-border text-owl-subtext'} shrink-0">
+          <input type="text" maxlength="200" data-child-idx="${idx}" data-field="notes" aria-label="子景點備註" value="${escapeHTML(child.notes || '')}" placeholder="簡短備註（選填）" class="childspot-input w-full bg-white dark:bg-owl-canvas px-2.5 py-1.5 rounded-lg border border-owl-border text-xs text-owl-text placeholder-owl-muted focus:outline-none focus:ring-2 focus:ring-owl-primary/30" />
+          <div class="flex flex-wrap items-center gap-1.5">
+            <label class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-owl-canvas hover:bg-owl-softBg border border-owl-border hover:border-owl-accentBorder text-xs font-bold text-owl-text hover:text-owl-primaryDeep cursor-pointer transition shrink-0">
+              <i data-lucide="camera" class="w-3 h-3 text-owl-primary shrink-0"></i>
+              <span>${hasUploadedPhoto ? '更換照片' : '上傳照片'}</span>
+              <input type="file" accept="image/*" data-child-idx="${idx}" class="sr-only childspot-file-input" />
+            </label>
+            <select data-child-idx="${idx}" data-field="preset" title="或選擇子景點插畫" aria-label="子景點圖示" class="childspot-input bg-owl-softBg/70 hover:bg-owl-softBg px-2 py-1 rounded-lg border border-owl-border text-xs font-bold text-owl-text focus:outline-none shrink-0 max-w-[116px]">
+              ${buildChildPresetOptionsHTML(presetKey, { hasUploadedPhoto })}
+            </select>
+            ${
+              child.image
+                ? `<button type="button" data-clear-img-idx="${idx}" title="移除此子景點圖片" class="btn-clear-child-img px-2 py-1 rounded-lg text-[11px] font-bold text-[#A65D57] dark:text-[#E89B94] hover:bg-[#F9EDEC] dark:hover:bg-[#35201F] transition shrink-0">移除圖片</button>`
+                : ''
+            }
+            <span class="ml-auto text-[11px] font-bold px-2 py-1 rounded-lg border ${hasCustomPos ? 'bg-[#EBF2EC] dark:bg-[#1D2D22] border-[#C7DCCB] dark:border-[#32523C] text-[#3E5C45] dark:text-[#9FD0AB]' : 'bg-owl-softBg/70 border-owl-border text-owl-subtext'} shrink-0">
               ${escapeHTML(posLabel)}
             </span>
             <button type="button" data-pick-child-idx="${idx}" class="btn-pick-child-pos inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-owl-canvas hover:bg-owl-softBg border border-owl-border text-xs font-bold text-owl-primaryDeep transition shrink-0">
@@ -228,9 +261,41 @@ function renderDetailChildSpots() {
         child.notes = inp.value;
       } else if (field === 'preset') {
         const key = inp.value;
+        if (key === '__uploaded__') return;
         child.image = key ? { type: 'preset', value: key } : null;
         renderDetailChildSpots();
       }
+    });
+  });
+
+  listEl.querySelectorAll('.childspot-file-input').forEach((fileInp) => {
+    fileInp.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      const idx = Number(fileInp.dataset.childIdx);
+      e.target.value = '';
+      if (!file || !editingPinContext) return;
+      const ctx = editingPinContext;
+      compressLocalImageFile(file, {
+        maxDim: 640,
+        onSuccess: (imgObj) => {
+          if (!editingPinContext || editingPinContext !== ctx) return;
+          const child = editingPinContext.draftChildSpots[idx];
+          if (!child) return;
+          child.image = imgObj;
+          renderDetailChildSpots();
+          showToast(`已為子景點「${child.name || '子景點'}」上傳照片`, 'success');
+        },
+      });
+    });
+  });
+
+  listEl.querySelectorAll('.btn-clear-child-img').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.clearImgIdx);
+      const child = editingPinContext?.draftChildSpots?.[idx];
+      if (!child) return;
+      child.image = null;
+      renderDetailChildSpots();
     });
   });
 
@@ -322,16 +387,24 @@ function addChildSpotFromInput() {
     return;
   }
 
+  const chosenImage = editingPinContext.draftNewChildImage
+    ? { ...editingPinContext.draftNewChildImage }
+    : presetKey
+      ? { type: 'preset', value: presetKey }
+      : null;
+
   editingPinContext.draftChildSpots.push({
     id: uid('child'),
     name: name.slice(0, 80),
     notes: notes.slice(0, 600),
-    image: presetKey ? { type: 'preset', value: presetKey } : null,
+    image: chosenImage,
   });
 
+  editingPinContext.draftNewChildImage = null;
   if (nameInp) nameInp.value = '';
   if (notesInp) notesInp.value = '';
   if (presetSel) presetSel.value = '';
+  renderNewChildPhotoPreview();
   renderDetailChildSpots();
   nameInp?.focus();
 }
@@ -525,7 +598,7 @@ function addSubSpotFromInput() {
   nameInp.focus();
 }
 
-function handleLocalImageUpload(file) {
+function compressLocalImageFile(file, { maxDim = 720, onSuccess } = {}) {
   const ctx = editingPinContext;
   if (!ctx) return;
   if (!file || !file.type.startsWith('image/')) {
@@ -541,7 +614,6 @@ function handleLocalImageUpload(file) {
     const img = new Image();
     img.onload = () => {
       if (!editingPinContext || editingPinContext !== ctx) return;
-      const maxDim = 720;
       let w = img.naturalWidth || img.width;
       let h = img.naturalHeight || img.height;
       if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
@@ -570,11 +642,9 @@ function handleLocalImageUpload(file) {
       ctx2d.fillRect(0, 0, w, h);
       ctx2d.drawImage(img, 0, 0, w, h);
       const compressed = canvas.toDataURL('image/jpeg', 0.78);
-      editingPinContext.draftImage = { type: 'upload', value: compressed };
-      document.getElementById('input-pin-image-url').value = '';
-      renderDetailImagePreview();
-      renderPresetGallery();
-      showToast('已完成本機圖片壓縮並載入', 'success');
+      if (typeof onSuccess === 'function') {
+        onSuccess({ type: 'upload', value: compressed });
+      }
     };
     img.onerror = () => {
       if (editingPinContext === ctx) showToast('圖片讀取失敗', 'error');
@@ -582,6 +652,21 @@ function handleLocalImageUpload(file) {
     img.src = e.target.result;
   };
   reader.readAsDataURL(file);
+}
+
+function handleLocalImageUpload(file) {
+  const ctx = editingPinContext;
+  compressLocalImageFile(file, {
+    maxDim: 720,
+    onSuccess: (imgObj) => {
+      if (!editingPinContext || editingPinContext !== ctx) return;
+      editingPinContext.draftImage = imgObj;
+      document.getElementById('input-pin-image-url').value = '';
+      renderDetailImagePreview();
+      renderPresetGallery();
+      showToast('已完成本機圖片壓縮並載入', 'success');
+    },
+  });
 }
 
 export function openPinDetailModal(dayId, pinId, { focusChildId = null } = {}) {
@@ -602,6 +687,7 @@ export function openPinDetailModal(dayId, pinId, { focusChildId = null } = {}) {
       ...c,
       image: c.image ? { ...c.image } : null,
     })),
+    draftNewChildImage: null,
     pickedCandidatePlaceId: null, // null = 未改動；'' = 手動改名清除舊 placeId；string = 選用新候選 placeId
     draftLat: null,
     draftLng: null,
@@ -676,9 +762,12 @@ export function openPinDetailModal(dayId, pinId, { focusChildId = null } = {}) {
   const newChildName = document.getElementById('input-new-childspot-name');
   const newChildNotes = document.getElementById('input-new-childspot-notes');
   const newChildPreset = document.getElementById('select-new-childspot-preset');
+  const newChildFile = document.getElementById('input-new-childspot-file');
   if (newChildName) newChildName.value = '';
   if (newChildNotes) newChildNotes.value = '';
   if (newChildPreset) newChildPreset.value = '';
+  if (newChildFile) newChildFile.value = '';
+  renderNewChildPhotoPreview();
 
   document.getElementById('input-new-subspot-name').value = '';
   document.getElementById('input-new-subspot-cost').value = '';
@@ -878,7 +967,41 @@ export function bindPinModalEvents({ onStateChanged, onDeletePin, onRequestPickC
     showToast('已套用圖片網址', 'success');
   });
 
-  // 子景點（母子節點）新增綁定
+  // 子景點（母子節點）新增與照片上傳綁定
+  document.getElementById('input-new-childspot-file')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !editingPinContext) return;
+    const ctx = editingPinContext;
+    compressLocalImageFile(file, {
+      maxDim: 640,
+      onSuccess: (imgObj) => {
+        if (!editingPinContext || editingPinContext !== ctx) return;
+        editingPinContext.draftNewChildImage = imgObj;
+        const presetSel = document.getElementById('select-new-childspot-preset');
+        if (presetSel) presetSel.value = '';
+        renderNewChildPhotoPreview();
+        showToast('已載入子景點照片，點擊「新增子景點」即可加入', 'success');
+      },
+    });
+  });
+  document.getElementById('select-new-childspot-preset')?.addEventListener('change', (e) => {
+    if (e.target.value && editingPinContext?.draftNewChildImage) {
+      editingPinContext.draftNewChildImage = null;
+      renderNewChildPhotoPreview();
+    }
+  });
+  document.getElementById('btn-clear-new-childspot-photo')?.addEventListener('click', () => {
+    if (!editingPinContext) return;
+    editingPinContext.draftNewChildImage = null;
+    renderNewChildPhotoPreview();
+  });
+  document.getElementById('btn-preview-new-childspot-photo')?.addEventListener('click', () => {
+    if (!editingPinContext?.draftNewChildImage) return;
+    const title = document.getElementById('input-new-childspot-name')?.value?.trim() || '新子景點照片';
+    openImageLightbox(editingPinContext.draftNewChildImage, { title });
+  });
+
   document.getElementById('btn-add-childspot')?.addEventListener('click', addChildSpotFromInput);
   const submitChildOnEnter = (e) => {
     if (e.key === 'Enter') {

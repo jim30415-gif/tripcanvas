@@ -528,15 +528,22 @@
           <div id="detail-childspots-list" class="space-y-2"></div>
 
           <div class="flex flex-col gap-2 pt-2 border-t border-owl-border/70">
-            <div class="flex gap-2">
-              <select id="select-new-childspot-preset" title="選配子景點圖示（可選）" class="px-2.5 py-2 rounded-xl border border-owl-border bg-white dark:bg-owl-canvas text-xs sm:text-sm font-bold text-owl-text focus:outline-none focus:ring-2 focus:ring-owl-primary/35 shrink-0">
+            <input id="input-new-childspot-name" type="text" maxlength="80" placeholder="新增子景點名稱（例：生態水池、兒童遊樂區）" class="w-full px-3 py-2 rounded-xl border border-owl-border bg-white dark:bg-owl-canvas text-sm text-owl-text placeholder-owl-muted focus:outline-none focus:ring-2 focus:ring-owl-primary/35" />
+            <input id="input-new-childspot-notes" type="text" maxlength="200" placeholder="簡短備註（選填，例：必拍落羽松、免費入園）" class="w-full px-3 py-2 rounded-xl border border-owl-border bg-white dark:bg-owl-canvas text-xs sm:text-sm text-owl-text placeholder-owl-muted focus:outline-none focus:ring-2 focus:ring-owl-primary/35" />
+            <div class="flex flex-wrap items-center gap-2">
+              <div id="new-childspot-photo-preview-wrap" class="hidden relative shrink-0">
+                <button id="btn-preview-new-childspot-photo" type="button" title="點擊查看完整圖案" class="w-9 h-9 rounded-lg overflow-hidden border border-owl-accentBorder bg-owl-canvas block cursor-zoom-in"></button>
+                <button id="btn-clear-new-childspot-photo" type="button" title="移除已選照片" aria-label="移除已選照片" class="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-owl-darkTop text-white text-[10px] font-bold flex items-center justify-center shadow-xs">×</button>
+              </div>
+              <label class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-owl-canvas hover:bg-owl-softBg border border-owl-border hover:border-owl-accentBorder text-xs font-bold text-owl-text hover:text-owl-primaryDeep cursor-pointer transition shrink-0">
+                <i data-lucide="camera" class="w-3.5 h-3.5 text-owl-primary shrink-0"></i>
+                <span id="label-new-childspot-photo">上傳照片</span>
+                <input id="input-new-childspot-file" type="file" accept="image/*" class="sr-only" />
+              </label>
+              <select id="select-new-childspot-preset" title="或套用內建旅遊主題插畫" class="px-2.5 py-2 rounded-xl border border-owl-border bg-white dark:bg-owl-canvas text-xs font-bold text-owl-text focus:outline-none focus:ring-2 focus:ring-owl-primary/35 shrink-0">
                 <option value="">✨ 預設圓點</option>
               </select>
-              <input id="input-new-childspot-name" type="text" maxlength="80" placeholder="新增子景點（例：生態水池、兒童遊樂區）" class="flex-1 min-w-0 px-3 py-2 rounded-xl border border-owl-border bg-white dark:bg-owl-canvas text-sm text-owl-text placeholder-owl-muted focus:outline-none focus:ring-2 focus:ring-owl-primary/35" />
-            </div>
-            <div class="flex gap-2">
-              <input id="input-new-childspot-notes" type="text" maxlength="200" placeholder="簡短備註（選填，例：必拍落羽松、免費入園）" class="flex-1 min-w-0 px-3 py-2 rounded-xl border border-owl-border bg-white dark:bg-owl-canvas text-xs sm:text-sm text-owl-text placeholder-owl-muted focus:outline-none focus:ring-2 focus:ring-owl-primary/35" />
-              <button id="btn-add-childspot" type="button" class="px-4 py-2 rounded-xl bg-[#4F6F57] hover:bg-[#3F5B46] dark:bg-[#3B7DD8] dark:hover:bg-[#316BC0] text-white text-sm font-bold flex items-center gap-1 shrink-0 transition active:scale-95">
+              <button id="btn-add-childspot" type="button" class="ml-auto px-4 py-2 rounded-xl bg-[#4F6F57] hover:bg-[#3F5B46] dark:bg-[#3B7DD8] dark:hover:bg-[#316BC0] text-white text-sm font-bold flex items-center gap-1 shrink-0 transition active:scale-95">
                 <i data-lucide="plus" class="w-4 h-4"></i>
                 新增子景點
               </button>
