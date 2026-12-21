@@ -469,8 +469,8 @@ aside.right-panel {
   pointer-events: none;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 3px 5px;
+  gap: 5px;
+  padding: 4px 6px;
   border-radius: 9999px;
   background: rgba(58, 44, 33, 0.94);
   color: #FFFDF9;
@@ -499,7 +499,7 @@ aside.right-panel {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 2px 7px;
+  padding: 3px 8px;
   border-radius: 9999px;
   font-size: 11px;
   font-weight: 800;
@@ -507,9 +507,23 @@ aside.right-panel {
   background: rgba(255, 255, 255, 0.14);
   transition: background-color 140ms var(--ease-out), transform 120ms var(--ease-out);
 }
+.pin-unlock-action-primary {
+  background: #A47E58;
+  color: #FFFFFF;
+}
+.dark .pin-unlock-action-primary {
+  background: #3B7DD8;
+  color: #FFFFFF;
+}
 @media (hover: hover) and (pointer: fine) {
   .pin-unlock-action:hover {
     background: rgba(255, 255, 255, 0.26);
+  }
+  .pin-unlock-action-primary:hover {
+    background: #B58C64;
+  }
+  .dark .pin-unlock-action-primary:hover {
+    background: #4C8CE3;
   }
 }
 .pin-unlock-action:active {

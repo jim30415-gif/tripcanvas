@@ -274,7 +274,7 @@ function buildVisitBadgeHtml(
   const dayLabel = entry.day?.name || `Day ${entry.dayIndex + 1}`;
   const childLen = Array.isArray(entry.pin?.childSpots) ? entry.pin.childSpots.length : 0;
   const childSuffix = childLen > 0 ? `（含 ${childLen} 個子景點）` : '';
-  const actionHint = isSelected ? '目前檢視中，再點開啟編輯' : '點擊切換至此節點';
+  const actionHint = isSelected ? '目前檢視中，點下方「編輯」修改、再點可收合' : '點擊切換至此節點';
   const tooltip = `${dayLabel} · 第 ${entry.pinIndex + 1} 站 · ${entry.pin.name}${childSuffix}（${actionHint}）`;
   const activeClass = isSelected ? 'pin-visit-badge-active' : '';
   return `
@@ -307,7 +307,7 @@ function buildUnlockActionBarHtml({ hasImg, hasChildren, isMulti = false, primar
   return `
     <div class="pin-unlock-bar" role="toolbar" aria-label="已解鎖標點操作">
       ${nodeTagHtml}
-      <button type="button" class="btn-pin-edit pin-unlock-action" title="開啟標點詳細編輯">
+      <button type="button" class="btn-pin-edit pin-unlock-action pin-unlock-action-primary" title="開啟標點詳細設定">
         <i data-lucide="pencil" class="w-3 h-3 shrink-0"></i>
         <span>編輯</span>
       </button>
@@ -1067,7 +1067,7 @@ function bindPinInteractions(
       return;
     }
 
-    // 2) 已解鎖狀態：依點擊部位分流（收合 / 查看大圖 / 切換同地點其他節點 / 開啟編輯）
+    // 2) 已解鎖狀態：僅明確點擊「編輯」鈕才開啟詳細設定，避免瀏覽其他景點時誤觸本體彈出設定視窗
     if (ev?.target?.closest?.('.btn-pin-collapse')) {
       clearUnlockedPinState();
       return;
@@ -1081,15 +1081,26 @@ function bindPinInteractions(
       return;
     }
 
+    if (ev?.target?.closest?.('.btn-pin-edit')) {
+      if (typeof onPinClick === 'function') {
+        onPinClick(group.primary.day.id, group.primary.pin.id);
+      }
+      return;
+    }
+
+    // 點擊操作微條的空白／文字提示區不誤觸收合或開設定
+    if (ev?.target?.closest?.('.pin-unlock-bar')) {
+      return;
+    }
+
     // 同地點多節點：點擊非目前檢視中的編號圈圈，於原地即時切換節點卡片、代表色與專屬子景點
     if (clickedBadge && group.entries.length > 1 && clickedKey !== currentKey) {
       selectEntry(clickedEntry, { animateSwitch: true });
       return;
     }
 
-    if (typeof onPinClick === 'function') {
-      onPinClick(group.primary.day.id, group.primary.pin.id);
-    }
+    // 再次點擊已選中標點本體／名稱／已選中圓圈：直接收合鎖定，方便檢視周邊其他景點
+    clearUnlockedPinState();
   };
 
   el.addEventListener('click', handleTapClick);
