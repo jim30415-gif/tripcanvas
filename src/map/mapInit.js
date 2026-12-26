@@ -32,6 +32,10 @@ let invalidateRafId = null;
 let fallbackInProgress = false;
 let mapCallbacks = {};
 let zoomControlsBound = false;
+let map3dActive = false;
+let map3dEngine = null;
+let map3dSwitching = false;
+let lastUserLocation = null;
 
 let tileRuntime = {
   sourceIndex: 0,
@@ -701,9 +705,12 @@ export async function initMap({ onMapClick, onMapRightClick, onBasemapPoiClick, 
 }
 
 /**
- * 即時切換底圖日／夜間配色（Google Maps 原生套用 styles、Leaflet 離線網格即時重繪，全程 0 額外 API 呼叫）
+ * 即時切換底圖日／夜間配色（Google Maps 原生套用 styles、Leaflet 離線網格即時重繪、3D 實景同步切換日夜底圖，全程 0 額外 API 呼叫）
  */
 export function applyMapTheme(dark = isDarkTheme()) {
+  if (map3dEngine) {
+    void map3dEngine.setTheme(dark);
+  }
   if (!mapInstance) return;
   if (activeEngine === 'google') {
     try {
@@ -736,7 +743,32 @@ export function getGoogleProjection() {
   return activeEngine === 'google' ? googleProjection : null;
 }
 
+export function getMapCenter() {
+  if (map3dActive && map3dEngine) {
+    const vs = map3dEngine.getViewState();
+    return { lat: vs.lat, lng: vs.lng };
+  }
+  if (!mapInstance) return { lat: 35.6812, lng: 139.7671 };
+  try {
+    if (activeEngine === 'google') {
+      const c = mapInstance.getCenter?.();
+      if (c) return { lat: c.lat(), lng: c.lng() };
+    } else {
+      const c = mapInstance.getCenter?.();
+      if (c && Number.isFinite(c.lat) && Number.isFinite(c.lng)) {
+        return { lat: c.lat, lng: c.lng };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { lat: 35.6812, lng: 139.7671 };
+}
+
 export function getMapZoom() {
+  if (map3dActive && map3dEngine) {
+    return map3dEngine.getViewState().zoom2d;
+  }
   if (!mapInstance) return 16;
   const z = mapInstance.getZoom?.();
   return Number.isFinite(z) ? z : 16;
@@ -760,10 +792,12 @@ export function onNextMapZoomEnd(fn) {
 }
 
 export function invalidateMapSize() {
-  if (!mapInstance) return;
   if (invalidateRafId !== null) return;
   invalidateRafId = requestAnimationFrame(() => {
     invalidateRafId = null;
+    if (map3dActive && map3dEngine) {
+      map3dEngine.resize();
+    }
     if (!mapInstance) return;
     if (activeEngine === 'leaflet') {
       mapInstance.invalidateSize();
@@ -774,6 +808,10 @@ export function invalidateMapSize() {
 }
 
 export function flyToPoint(lat, lng, zoom = 16) {
+  if (map3dActive && map3dEngine) {
+    map3dEngine.flyTo(lat, lng, zoom);
+    return;
+  }
   if (!mapInstance) return;
   clearPendingFitBoundsIdle();
   if (activeEngine === 'google') {
@@ -787,7 +825,12 @@ export function flyToPoint(lat, lng, zoom = 16) {
 }
 
 export function fitBoundsToPoints(pts, options = { padding: [70, 70], maxZoom: 15 }) {
-  if (!mapInstance || !pts || pts.length === 0) return;
+  if (!pts || pts.length === 0) return;
+  if (map3dActive && map3dEngine) {
+    map3dEngine.fitBounds(pts, options);
+    return;
+  }
+  if (!mapInstance) return;
   clearPendingFitBoundsIdle();
 
   const maxZoom = options?.maxZoom || 15;
@@ -913,6 +956,10 @@ export function showSearchHighlightMarker(lat, lng) {
 }
 
 export function clearUserLocationMarker() {
+  lastUserLocation = null;
+  if (map3dEngine) {
+    map3dEngine.clearUserLocation();
+  }
   if (!userLocationLayers.length) return;
   for (const layer of userLocationLayers) {
     try {
@@ -929,11 +976,17 @@ export function clearUserLocationMarker() {
 }
 
 /**
- * 顯示使用者目前位置藍點、外圈光暈與定位精度誤差圓（支援 Google Maps 與 Leaflet 雙引擎，且不寫入行程資料）
+ * 顯示使用者目前位置藍點、外圈光暈與定位精度誤差圓（支援 Google Maps、Leaflet 與 3D 實景模式，且不寫入行程資料）
  */
 export function showUserLocationMarker(lat, lng, accuracyMeters = 0) {
-  if (!mapInstance || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
   clearUserLocationMarker();
+  lastUserLocation = { lat, lng, accuracyMeters };
+
+  if (map3dEngine) {
+    map3dEngine.showUserLocation(lat, lng);
+  }
+  if (!mapInstance) return;
 
   const clampedAcc =
     Number.isFinite(accuracyMeters) && accuracyMeters >= 15 ? Math.min(Math.round(accuracyMeters), 2500) : 0;
@@ -1058,4 +1111,122 @@ export function hideBasemapPoiPopover() {
       // ignore
     }
   }
+}
+
+/**
+ * 3D 實景地圖模式切換與同步（按需動態載入 MapLibre + Three.js，2D 底圖保持掛載不重複初始化）
+ */
+export function is3DMode() {
+  return map3dActive;
+}
+
+function sync3DModeDomUI(active) {
+  const panelMap = document.getElementById('panel-map');
+  const map3dEl = document.getElementById('map-3d');
+  const controls3d = document.getElementById('map-3d-controls');
+  const gZoomWrap = document.getElementById('google-zoom-controls');
+  const toggleBtn = document.getElementById('btn-toggle-map-3d');
+  const toggleLabel = document.getElementById('label-toggle-map-3d');
+
+  panelMap?.classList.toggle('map-3d-active', active);
+  map3dEl?.classList.toggle('hidden', !active);
+  controls3d?.classList.toggle('hidden', !active);
+  if (gZoomWrap) {
+    gZoomWrap.classList.toggle('hidden', active || activeEngine !== 'google');
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    toggleBtn.classList.toggle('is-active', active);
+    toggleBtn.title = active ? '切換回 2D 平面地圖' : '切換 3D 實景建築與空中路線模式';
+  }
+  if (toggleLabel) {
+    toggleLabel.textContent = active ? '2D' : '3D';
+  }
+}
+
+export async function set3DMode(enabled, tripSyncPayload = null) {
+  const target = Boolean(enabled);
+  if (map3dSwitching) return map3dActive;
+  if (target === map3dActive) return map3dActive;
+
+  map3dSwitching = true;
+  try {
+    if (target) {
+      hideBasemapPoiPopover();
+      const center = getMapCenter();
+      const zoom2d = getMapZoom();
+      const container = document.getElementById('map-3d');
+      if (!container) {
+        throw new Error('找不到 3D 地圖容器');
+      }
+
+      // 先顯示容器讓 MapLibre 量測正確寬高
+      sync3DModeDomUI(true);
+
+      if (!map3dEngine) {
+        const mod = await import('./map3d/engine3d.js');
+        map3dEngine = await mod.createMap3DEngine({
+          container,
+          center,
+          zoom2d,
+          dark: isDarkTheme(),
+          callbacks: {
+            onMapClick: (lat, lng) => mapCallbacks.onMapClick?.(lat, lng),
+            onMapRightClick: (lat, lng) => mapCallbacks.onMapRightClick?.(lat, lng),
+          },
+        });
+      } else {
+        await map3dEngine.setTheme(isDarkTheme());
+        map3dEngine.flyTo(center.lat, center.lng, zoom2d);
+        map3dEngine.resize();
+      }
+
+      map3dActive = true;
+      if (lastUserLocation) {
+        map3dEngine.showUserLocation(lastUserLocation.lat, lastUserLocation.lng);
+      }
+      if (tripSyncPayload) {
+        map3dEngine.syncTripData(tripSyncPayload);
+      }
+      requestAnimationFrame(() => map3dEngine?.resize());
+      return true;
+    }
+
+    // 切回 2D：將 3D 鏡頭中心與縮放無縫交接回 2D 底圖
+    const vs = map3dEngine ? map3dEngine.getViewState() : null;
+    map3dActive = false;
+    sync3DModeDomUI(false);
+
+    if (vs && mapInstance) {
+      if (activeEngine === 'google') {
+        mapInstance.setCenter({ lat: vs.lat, lng: vs.lng });
+        mapInstance.setZoom(vs.zoom2d);
+      } else {
+        mapInstance.setView([vs.lat, vs.lng], vs.zoom2d, { animate: false });
+      }
+    }
+    invalidateMapSize();
+    return false;
+  } catch (err) {
+    map3dActive = false;
+    sync3DModeDomUI(false);
+    throw err;
+  } finally {
+    map3dSwitching = false;
+  }
+}
+
+export function sync3DMapTripData(payload) {
+  if (!map3dActive || !map3dEngine) return;
+  map3dEngine.syncTripData(payload);
+}
+
+export function unlock3DPin(dayId, pinId) {
+  if (!map3dActive || !map3dEngine) return;
+  map3dEngine.unlockPin(dayId, pinId);
+}
+
+export function clear3DUnlockedState() {
+  if (!map3dEngine) return;
+  map3dEngine.clearUnlocked();
 }

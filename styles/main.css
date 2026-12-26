@@ -252,7 +252,8 @@ html, body {
     bottom: 6px;
     transition: right 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  #google-zoom-controls {
+  #google-zoom-controls,
+  #map-3d-controls {
     right: calc(var(--right-dock) + 14px);
     bottom: 24px;
     transition: right 0.24s cubic-bezier(0.22, 1, 0.36, 1);
@@ -1108,7 +1109,8 @@ aside.right-panel {
     right: 2px !important;
   }
 
-  #google-zoom-controls {
+  #google-zoom-controls,
+  #map-3d-controls {
     bottom: auto;
     top: 62px;
     right: 12px;
@@ -1496,6 +1498,546 @@ html.dark .mobile-mini-orb-off {
   border: 1px solid rgba(50, 60, 75, 0.9);
   color: #7B889B;
 }
+
+/* ==========================================================================
+   3D 實景地圖模式 ＋ 寶可夢風格懸停照片地標 ＋ 空中航線膠囊
+   ========================================================================== */
+
+.map-3d-container {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 10;
+  overflow: hidden;
+}
+
+.map-3d-active #map {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.map-3d-toggle-btn {
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+.map-3d-toggle-btn:active {
+  transform: scale(0.95);
+}
+#btn-toggle-map-3d.is-active {
+  background: linear-gradient(135deg, #9A7B5C 0%, #6B513A 100%);
+  border-color: rgba(107, 81, 58, 0.9);
+  color: #FFFDF9 !important;
+  box-shadow: 0 8px 20px -6px rgba(107, 81, 58, 0.55);
+}
+html.dark #btn-toggle-map-3d.is-active {
+  background: linear-gradient(135deg, #4E8EF0 0%, #2F68C4 100%);
+  border-color: rgba(138, 180, 248, 0.65);
+  color: #FFFFFF !important;
+  box-shadow: 0 8px 22px -6px rgba(78, 142, 240, 0.55);
+}
+
+.map-3d-hud-btn {
+  width: 38px;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--owl-text, #42372F);
+  transition: background-color 0.16s ease, color 0.16s ease, transform 0.14s ease;
+}
+.map-3d-hud-btn:active {
+  transform: scale(0.93);
+}
+@media (hover: hover) and (pointer: fine) {
+  .map-3d-hud-btn:hover {
+    background-color: rgba(154, 123, 92, 0.14);
+  }
+  html.dark .map-3d-hud-btn:hover {
+    background-color: rgba(138, 180, 248, 0.16);
+  }
+}
+.map-3d-hud-btn.is-active {
+  background: rgba(154, 123, 92, 0.22);
+  color: #6B513A;
+}
+html.dark .map-3d-hud-btn {
+  color: #DCE6F5;
+}
+html.dark .map-3d-hud-btn.is-active {
+  background: rgba(78, 142, 240, 0.28);
+  color: #8AB4F8;
+}
+
+.map-3d-compass-needle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  will-change: transform;
+}
+
+/* 讓 MapLibre 緊湊授權條乖乖待在左下角且不遮蔽總支出膠囊 */
+#map-3d .maplibregl-ctrl-bottom-right {
+  left: 10px;
+  right: auto;
+  bottom: 10px;
+}
+@media (max-width: 1023px) {
+  #map-3d .maplibregl-ctrl-bottom-right {
+    bottom: calc(74px + env(safe-area-inset-bottom));
+  }
+}
+#map-3d .maplibregl-ctrl-attrib {
+  border-radius: 10px;
+  font-size: 10px;
+  opacity: 0.78;
+}
+
+/* ---------- 寶可夢地標風格：3D 懸停照片光柱標點 ---------- */
+.pin3d-beacon-root {
+  position: relative;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 0.22s ease;
+}
+.pin3d-beacon-root.is-inactive-day {
+  opacity: 0.72;
+}
+.pin3d-beacon-root.is-unlocked {
+  opacity: 1;
+}
+
+/* 地面透視光環（鎖定於建築／座標點正上方） */
+.pin3d-ground-pad {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, 50%) rotateX(64deg);
+  pointer-events: none;
+}
+.pin3d-ground-core {
+  position: absolute;
+  inset: 9px;
+  border-radius: 9999px;
+  background: var(--pin-color, #A46C49);
+  border: 2px solid #FFFDF9;
+  box-shadow: 0 0 12px var(--pin-color, #A46C49);
+}
+.pin3d-ground-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2.5px solid var(--pin-color, #A46C49);
+  opacity: 0.7;
+  animation: pin3dGroundPulse 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* 垂直微光光柱（把照片圓盤托舉至 3D 建築物屋頂上方） */
+.pin3d-beam {
+  position: absolute;
+  left: 0;
+  bottom: 2px;
+  width: 3.5px;
+  height: 62px;
+  transform: translateX(-50%);
+  border-radius: 9999px;
+  background: linear-gradient(
+    to top,
+    var(--pin-color, #A46C49) 0%,
+    color-mix(in srgb, var(--pin-color, #A46C49) 65%, #ffffff) 62%,
+    rgba(255, 255, 255, 0.12) 100%
+  );
+  box-shadow: 0 0 10px color-mix(in srgb, var(--pin-color, #A46C49) 55%, transparent);
+  pointer-events: none;
+}
+
+/* 浮空照片主舞台（輕緩呼吸漂浮） */
+.pin3d-float-stage {
+  position: absolute;
+  left: 0;
+  bottom: 64px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+.pin3d-medallion-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: pin3dHoverBob 3.2s ease-in-out infinite;
+  pointer-events: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .pin3d-medallion-wrap:hover {
+    animation-play-state: paused;
+  }
+}
+.pin3d-beacon-root.is-unlocked .pin3d-medallion-wrap {
+  animation: none;
+  transform: translateY(-7px) scale(1.08);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 寶可夢 PokéStop 靈感：傾斜旋轉外軌道光環 */
+.pin3d-orbit-ring {
+  position: absolute;
+  width: 78px;
+  height: 78px;
+  border-radius: 9999px;
+  border: 2.5px solid color-mix(in srgb, var(--pin-color, #A46C49) 85%, #ffffff);
+  border-top-color: #FFFDF9;
+  border-bottom-color: transparent;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--pin-color, #A46C49) 45%, transparent);
+  transform: rotateX(62deg) rotateZ(0deg);
+  animation: pin3dOrbitSpin 6.5s linear infinite;
+  pointer-events: none;
+}
+
+/* 實際可點擊照片圓盤（嚴格限定觸控範圍在圓盤本體，絕不外溢誤觸） */
+.pin3d-medallion-hit {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  padding: 3px;
+  border-radius: 9999px;
+  background: linear-gradient(145deg, #FFFDF9 0%, color-mix(in srgb, var(--pin-color, #A46C49) 26%, #FFFDF9) 100%);
+  border: 2.5px solid var(--pin-color, #A46C49);
+  box-shadow:
+    0 12px 24px -6px rgba(24, 19, 14, 0.42),
+    0 0 0 3px rgba(255, 253, 249, 0.72),
+    0 0 18px color-mix(in srgb, var(--pin-color, #A46C49) 42%, transparent);
+  pointer-events: auto;
+  cursor: pointer;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
+}
+html.dark .pin3d-medallion-hit {
+  background: linear-gradient(145deg, #253042 0%, #19212E 100%);
+  box-shadow:
+    0 14px 26px -6px rgba(0, 0, 0, 0.68),
+    0 0 0 2.5px rgba(20, 27, 38, 0.9),
+    0 0 22px color-mix(in srgb, var(--pin-color, #5F95E6) 58%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .pin3d-medallion-hit:hover {
+    transform: scale(1.07);
+  }
+}
+.pin3d-medallion-hit:active {
+  transform: scale(0.95);
+}
+
+.pin3d-photo-disc {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: #F4EDE2;
+}
+html.dark .pin3d-photo-disc {
+  background: #1D2532;
+}
+
+.pin3d-child-count {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  min-width: 21px;
+  height: 21px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: var(--pin-color, #A46C49);
+  color: #FFFFFF;
+  border: 2px solid #FFFDF9;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 17px;
+  text-align: center;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.28);
+}
+
+/* 同地點多天並列編號色圈（點擊即可原地切換節點） */
+.pin3d-visit-badges {
+  position: absolute;
+  top: -12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  z-index: 6;
+  pointer-events: none;
+}
+.pin3d-visit-badge {
+  width: 21px;
+  height: 21px;
+  border-radius: 9999px;
+  border: 2px solid #FFFDF9;
+  color: #FFFFFF;
+  font-size: 10.5px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.3);
+  pointer-events: auto;
+  cursor: pointer;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pin3d-visit-badge.is-multi:not(.is-selected) {
+  opacity: 0.85;
+  transform: scale(0.9);
+}
+.pin3d-visit-badge.is-selected {
+  transform: scale(1.06);
+  box-shadow: 0 0 0 2px rgba(255, 253, 249, 0.9), 0 4px 10px rgba(0, 0, 0, 0.36);
+}
+html.dark .pin3d-visit-badge {
+  border-color: #161E2B;
+}
+
+/* 懸停景點名稱膠囊 */
+.pin3d-title-pill {
+  margin-top: 6px;
+  max-width: 128px;
+  padding: 2.5px 9px;
+  border-radius: 9999px;
+  background: rgba(255, 253, 249, 0.92);
+  border: 1px solid rgba(214, 198, 178, 0.9);
+  color: #362C24;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 6px 14px -4px rgba(38, 28, 20, 0.28);
+  pointer-events: none;
+}
+html.dark .pin3d-title-pill {
+  background: rgba(20, 27, 38, 0.92);
+  border-color: rgba(94, 118, 152, 0.55);
+  color: #EEF4FC;
+  box-shadow: 0 8px 18px -4px rgba(0, 0, 0, 0.6);
+}
+
+/* 點擊解鎖後的快捷操作條 */
+.pin3d-unlock-bar {
+  margin-top: 5px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9999px;
+  background: rgba(45, 36, 29, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 22px -6px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transform: translateY(-4px) scale(0.92);
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pin3d-beacon-root.is-unlocked .pin3d-unlock-bar {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+html.dark .pin3d-unlock-bar {
+  background: rgba(18, 25, 36, 0.95);
+  border-color: rgba(138, 180, 248, 0.35);
+}
+
+.pin3d-action-btn {
+  padding: 3px 9px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #FFFDF9;
+  background: rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  transition: background-color 0.14s ease, transform 0.12s ease;
+}
+.pin3d-action-btn:active {
+  transform: scale(0.94);
+}
+@media (hover: hover) and (pointer: fine) {
+  .pin3d-action-btn:hover {
+    background: var(--pin-color, #A46C49);
+  }
+}
+
+/* 3D 母景點展開子景點扇形卡片 */
+.pin3d-child-fan {
+  position: absolute;
+  left: 50%;
+  top: 28px;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.pin3d-child-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 132px;
+  padding: 3px 8px 3px 3px;
+  border-radius: 9999px;
+  background: rgba(255, 253, 249, 0.96);
+  border: 1.5px solid var(--pin-color, #A46C49);
+  box-shadow: 0 8px 18px -4px rgba(32, 24, 18, 0.32);
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.82);
+  pointer-events: none;
+  cursor: pointer;
+  transition:
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1) var(--child-delay, 0ms),
+    opacity 0.2s ease var(--child-delay, 0ms);
+}
+.pin3d-beacon-root.is-unlocked .pin3d-child-card {
+  opacity: 1;
+  transform: translate(calc(-50% + var(--child-dx, 0px)), calc(-50% + var(--child-dy, -90px))) scale(1);
+  pointer-events: auto;
+}
+html.dark .pin3d-child-card {
+  background: rgba(22, 29, 41, 0.96);
+  color: #EEF4FC;
+}
+.pin3d-child-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #EFE7DB;
+}
+.pin3d-child-name {
+  font-size: 11px;
+  font-weight: 800;
+  color: #362C24;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html.dark .pin3d-child-name {
+  color: #EEF4FC;
+}
+
+/* ---------- 空中弧線中點交通摘要膠囊 ---------- */
+.route3d-pill-anchor {
+  pointer-events: none;
+}
+.route3d-pill-anchor.is-inactive-day {
+  opacity: 0.7;
+}
+.route3d-apex-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3.5px 10px;
+  border-radius: 9999px;
+  background: rgba(255, 253, 249, 0.94);
+  border: 1.5px solid var(--route-color, #A46C49);
+  color: var(--route-text-color, #5C4430);
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 10px 20px -6px rgba(32, 24, 16, 0.34);
+  transform: translateY(-44px);
+  pointer-events: auto;
+  cursor: pointer;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .route3d-apex-pill:hover {
+    transform: translateY(-47px) scale(1.05);
+    box-shadow: 0 12px 24px -6px rgba(32, 24, 16, 0.44);
+  }
+}
+.route3d-apex-pill:active {
+  transform: translateY(-43px) scale(0.95);
+}
+html.dark .route3d-apex-pill {
+  background: rgba(20, 27, 38, 0.94);
+  color: #EBF2FC;
+  box-shadow: 0 10px 22px -6px rgba(0, 0, 0, 0.62);
+}
+.route3d-pill-arrow {
+  font-size: 10px;
+  color: var(--route-color, #A46C49);
+}
+
+/* 3D 模式使用者藍點定位標記 */
+.user-loc-3d-dot {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+}
+.user-loc-3d-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: rgba(59, 130, 246, 0.34);
+  animation: pin3dGroundPulse 2.2s ease-out infinite;
+}
+.user-loc-3d-core {
+  position: absolute;
+  inset: 5px;
+  border-radius: 9999px;
+  background: #2563EB;
+  border: 2.5px solid #FFFFFF;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.55);
+}
+
+@keyframes pin3dHoverBob {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes pin3dOrbitSpin {
+  0% {
+    transform: rotateX(62deg) rotateZ(0deg);
+  }
+  100% {
+    transform: rotateX(62deg) rotateZ(360deg);
+  }
+}
+
+@keyframes pin3dGroundPulse {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pin3d-medallion-wrap,
+  .pin3d-orbit-ring,
+  .pin3d-ground-pulse,
+  .user-loc-3d-pulse {
+    animation: none;
+  }
+}
+
 
 
 

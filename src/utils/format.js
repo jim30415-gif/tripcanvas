@@ -1,6 +1,7 @@
 import {
   createElement,
   AlertTriangle,
+  Box,
   CalendarDays,
   Camera,
   Check,
@@ -45,6 +46,7 @@ import {
   Minimize2,
   Moon,
   Navigation,
+  Orbit,
   Pencil,
   Plus,
   Printer,
@@ -68,6 +70,7 @@ import { PRESET_ARTWORKS } from '../config/presets.js';
 
 const APP_ICONS = {
   AlertTriangle,
+  Box,
   CalendarDays,
   Camera,
   Check,
@@ -112,6 +115,7 @@ const APP_ICONS = {
   Minimize2,
   Moon,
   Navigation,
+  Orbit,
   Pencil,
   Plus,
   Printer,

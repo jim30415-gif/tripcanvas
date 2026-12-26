@@ -30,6 +30,11 @@ import {
   hideBasemapPoiPopover,
   showUserLocationMarker,
   applyMapTheme,
+  is3DMode,
+  set3DMode,
+  sync3DMapTripData,
+  unlock3DPin,
+  clear3DUnlockedState,
 } from './map/mapInit.js';
 import {
   clearUnlockedPinState,
@@ -463,6 +468,59 @@ function consumeChildSpotMapPick(lat, lng) {
   return true;
 }
 
+function build3DTripSyncPayload() {
+  const state = getState();
+  const visibleDays = state.days.filter((day) => day.visible);
+  return {
+    visibleDays,
+    activeDayId: state.activeDayId,
+    handlers: {
+      onPinClick: (dId, pinId) => openPinDetailModal(dId, pinId),
+      onPinImagePreview: (dId, pinId, childId) => previewPinOrChildImage(dId, pinId, childId || null),
+      onChildSpotClick: (dId, pinId, childId) => openChildSpotPreviewModal(dId, pinId, childId),
+      onRouteClick: (dId, pIdx) => openTransportModal(dId, pIdx),
+    },
+  };
+}
+
+async function toggle3DMapView() {
+  const btn = document.getElementById('btn-toggle-map-3d');
+  if (btn?.dataset.loading === 'true') return;
+  const nextEnabled = !is3DMode();
+
+  if (btn) {
+    btn.dataset.loading = 'true';
+    btn.classList.add('opacity-70', 'pointer-events-none');
+  }
+  try {
+    if (nextEnabled) {
+      if (window.innerWidth < 1024 && hasOpenMobileOverlay()) {
+        closeAllMobileOverlays();
+      }
+      closeDesktopExpenseSheet();
+      await set3DMode(true, build3DTripSyncPayload());
+      refreshIcons();
+      showToast('已開啟 3D 實景模式：拖曳旋轉、雙指／右鍵傾斜檢視立體建築與空中航線', 'success');
+    } else {
+      await set3DMode(false);
+      renderMapLayers();
+      showToast('已切換回 2D 平面地圖', 'info');
+    }
+  } catch (err) {
+    console.warn('[TripCanvas] toggle3DMapView error:', err);
+    if (err?.message === 'WEBGL_UNSUPPORTED') {
+      showToast('目前裝置或瀏覽器未啟用 WebGL，無法開啟 3D 實景模式', 'error');
+    } else {
+      showToast('開啟 3D 模式時發生異常，已維持 2D 地圖', 'error');
+    }
+  } finally {
+    if (btn) {
+      delete btn.dataset.loading;
+      btn.classList.remove('opacity-70', 'pointer-events-none');
+    }
+  }
+}
+
 function renderMapLayers() {
   const overlayGroup = getOverlayGroup();
   if (!overlayGroup) return;
@@ -522,6 +580,11 @@ function renderMapLayers() {
       },
     }
   );
+
+  // 3. 若目前處於 3D 實景模式，同步刷新寶可夢懸停地標與空中動態弧線
+  if (is3DMode()) {
+    sync3DMapTripData(build3DTripSyncPayload());
+  }
 }
 
 function selectDayAndFocus(dayId) {
@@ -959,6 +1022,9 @@ function importJSON(file) {
 }
 
 function bindGlobalEvents() {
+  document.getElementById('btn-toggle-map-3d')?.addEventListener('click', () => {
+    void toggle3DMapView();
+  });
   document.getElementById('btn-locate-user')?.addEventListener('click', locateCurrentUser);
   document.getElementById('btn-focus-cluster')?.addEventListener('click', focusNextDenseCluster);
   document.getElementById('btn-cancel-child-pick')?.addEventListener('click', () => cancelChildSpotMapPick(true));
@@ -991,6 +1057,7 @@ function bindGlobalEvents() {
     saveState((msg) => showToast(msg, 'error'));
     closeChildSpotPreviewModal();
     unlockPinOnMap(ctx.dayId, ctx.pinId, { animate: false });
+    unlock3DPin(ctx.dayId, ctx.pinId);
     renderAll();
     showToast(`已將子景點「${child.name}」恢復為預設旁側排列`, 'success');
   });
@@ -1033,6 +1100,7 @@ function bindGlobalEvents() {
       cancelChildSpotMapPick(false);
       closeChildSpotPreviewModal();
       clearUnlockedPinState({ resetSelection: true });
+      clear3DUnlockedState();
       renderAll();
       if (shouldRefit) {
         triggerBackgroundResolve(true);
@@ -1075,6 +1143,7 @@ function bindGlobalEvents() {
       return;
     }
     clearUnlockedPinState();
+    clear3DUnlockedState();
   });
 
   window.addEventListener('resize', () => invalidateMapSize());

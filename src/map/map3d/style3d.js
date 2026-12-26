@@ -1,0 +1,427 @@
+/**
+ * 漫旅 3D 地圖語意樣式建構器（免費 OpenFreeMap Liberty 向量底圖 ＋ 日／夜雙主題 ＋ 離線備援樣式）
+ *
+ * 色彩與地貌忠實還原原則：
+ * - 公園、森林、草地與庭園：清晰自然綠意（日／夜皆一眼可辨為綠地）
+ * - 水池、湖泊、河川與護城河：清澈明亮水藍（夜間為深邃微光藍）
+ * - 3D 建築物：優先還原 OSM 原生 colour 欄位，隱藏 hide_3d，並排除已由 Three.js 建模替換的神社／城牆／古蹟
+ */
+
+export const OPENFREEMAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+
+let cachedBaseLibertyStyle = null;
+let pendingStyleFetch = null;
+let lastStyleFetchFailedAt = 0;
+
+/**
+ * 將 Google Maps / Leaflet（256px 瓦片）縮放等級換算為 MapLibre GL JS（512px 向量瓦片）等效等級
+ */
+export function toMapLibreZoom(zoom2d = 15) {
+  const z = Number.isFinite(zoom2d) ? zoom2d : 15;
+  return Math.max(2, Math.min(19.5, z - 1));
+}
+
+/**
+ * 將 MapLibre GL JS 縮放等級換算回 Google Maps / Leaflet 縮放等級
+ */
+export function to2dZoom(zoom3d = 14) {
+  const z = Number.isFinite(zoom3d) ? zoom3d : 14;
+  return Math.max(3, Math.min(20, Math.round(z + 1)));
+}
+
+const DAY_PALETTE = {
+  background: '#F4EFE6',
+  landResidential: '#EFE8DC',
+  park: '#88C97B',
+  wood: '#6BB361',
+  grass: '#A3D891',
+  water: '#4EA8EB',
+  waterway: '#2F8FD6',
+  roadMajor: '#FFF8EE',
+  roadMinor: '#FFFFFF',
+  roadCasing: '#D9CBB8',
+  bridgeRoad: '#FBF4E7',
+  rail: '#9A8C7E',
+  labelText: '#3A322A',
+  labelHalo: 'rgba(255, 253, 249, 0.92)',
+  buildingLow: '#EDE4D6',
+  buildingMid: '#E3D5C2',
+  buildingHigh: '#D4C2AC',
+  buildingTall: '#C3B2A1',
+};
+
+const NIGHT_PALETTE = {
+  background: '#141B25',
+  landResidential: '#1A2331',
+  park: '#1E6346',
+  wood: '#18533B',
+  grass: '#267554',
+  water: '#154E8A',
+  waterway: '#246CB3',
+  roadMajor: '#3C4D66',
+  roadMinor: '#2A3648',
+  roadCasing: '#101620',
+  bridgeRoad: '#495D7A',
+  rail: '#53647D',
+  labelText: '#E2EBF6',
+  labelHalo: 'rgba(15, 21, 30, 0.92)',
+  buildingLow: '#2A3649',
+  buildingMid: '#33435B',
+  buildingHigh: '#3E5270',
+  buildingTall: '#4D668A',
+};
+
+function matchesAny(str, keywords) {
+  const s = String(str || '').toLowerCase();
+  return keywords.some((kw) => s.includes(kw));
+}
+
+function buildBuildingFilter(excludedOsmIds = []) {
+  const clauses = [['!=', ['get', 'hide_3d'], true]];
+  if (Array.isArray(excludedOsmIds) && excludedOsmIds.length > 0) {
+    // 同時比對 osm_id 與 feature id，避免不同切片版本漏過
+    clauses.push(['!', ['in', ['get', 'osm_id'], ['literal', excludedOsmIds]]]);
+    clauses.push(['!', ['in', ['id'], ['literal', excludedOsmIds]]]);
+  }
+  return ['all', ...clauses];
+}
+
+function buildBuildingColorExpression(palette) {
+  return [
+    'coalesce',
+    ['get', 'colour'],
+    [
+      'interpolate',
+      ['linear'],
+      ['coalesce', ['get', 'render_height'], 10],
+      0,
+      palette.buildingLow,
+      14,
+      palette.buildingMid,
+      36,
+      palette.buildingHigh,
+      90,
+      palette.buildingTall,
+    ],
+  ];
+}
+
+/**
+ * 將 OpenFreeMap Liberty 基礎樣式轉換為「漫旅 3D 語意日／夜樣式」
+ * 純函式，不修改原始傳入物件，方便單元測試與快速切換主題
+ */
+export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds = [] } = {}) {
+  const palette = dark ? NIGHT_PALETTE : DAY_PALETTE;
+  const style = structuredClone(baseStyle);
+  const layers = Array.isArray(style.layers) ? style.layers : [];
+
+  let hasBuilding3dLayer = false;
+  let buildingSourceName = null;
+  let buildingSourceLayer = 'building';
+
+  style.layers = layers.map((layer) => {
+    const id = String(layer.id || '').toLowerCase();
+    const srcLayer = String(layer['source-layer'] || '').toLowerCase();
+    const type = layer.type;
+
+    if (srcLayer === 'building' && layer.source) {
+      buildingSourceName = layer.source;
+      buildingSourceLayer = layer['source-layer'];
+    }
+
+    // 1. 背景色與夜間隱藏日光衛星地形圖
+    if (type === 'background') {
+      return {
+        ...layer,
+        paint: {
+          ...(layer.paint || {}),
+          'background-color': palette.background,
+        },
+      };
+    }
+
+    if (dark && type === 'raster' && matchesAny(id, ['natural_earth', 'hillshade'])) {
+      return {
+        ...layer,
+        paint: {
+          ...(layer.paint || {}),
+          'raster-opacity': 0,
+        },
+      };
+    }
+
+    // 2. 公園、森林、草地、綠地（強制鮮明自然綠）
+    if (
+      type === 'fill' &&
+      (srcLayer === 'park' ||
+        matchesAny(id, ['park', 'forest', 'wood', 'grass', 'garden', 'green', 'meadow', 'golf', 'cemetery']))
+    ) {
+      const greenColor = matchesAny(id, ['wood', 'forest'])
+        ? palette.wood
+        : matchesAny(id, ['grass', 'meadow', 'golf'])
+          ? palette.grass
+          : palette.park;
+      return {
+        ...layer,
+        paint: {
+          ...(layer.paint || {}),
+          'fill-color': greenColor,
+          'fill-opacity': dark ? 0.9 : 0.88,
+        },
+      };
+    }
+
+    // 3. 水體（湖泊、水池、河川、海洋、護城河：強制清晰水藍）
+    if (type === 'fill' && (srcLayer === 'water' || matchesAny(id, ['water', 'lake', 'pond', 'ocean', 'river']))) {
+      return {
+        ...layer,
+        paint: {
+          ...(layer.paint || {}),
+          'fill-color': palette.water,
+          'fill-opacity': 1,
+        },
+      };
+    }
+
+    if (type === 'line' && (srcLayer === 'waterway' || matchesAny(id, ['waterway', 'river', 'stream', 'canal']))) {
+      return {
+        ...layer,
+        paint: {
+          ...(layer.paint || {}),
+          'line-color': palette.waterway,
+        },
+      };
+    }
+
+    // 4. 一般建成區土地底色（夜間轉為沉穩深藍灰，避免咖啡色感）
+    if (type === 'fill' && (srcLayer === 'landuse' || srcLayer === 'landcover') && !matchesAny(id, ['water', 'ice', 'glacier'])) {
+      return {
+        ...layer,
+        paint: {
+          ...(layer.paint || {}),
+          'fill-color': palette.landResidential,
+        },
+      };
+    }
+
+    // 5. 道路與橋樑標示（夜間降眩光，橋樑維持清楚輪廓）
+    if (type === 'line' && srcLayer === 'transportation') {
+      if (matchesAny(id, ['rail', 'transit'])) {
+        return {
+          ...layer,
+          paint: {
+            ...(layer.paint || {}),
+            'line-color': palette.rail,
+          },
+        };
+      }
+      if (matchesAny(id, ['casing'])) {
+        return {
+          ...layer,
+          paint: {
+            ...(layer.paint || {}),
+            'line-color': palette.roadCasing,
+          },
+        };
+      }
+      if (matchesAny(id, ['bridge'])) {
+        return {
+          ...layer,
+          paint: {
+            ...(layer.paint || {}),
+            'line-color': palette.bridgeRoad,
+          },
+        };
+      }
+      if (dark) {
+        return {
+          ...layer,
+          paint: {
+            ...(layer.paint || {}),
+            'line-color': matchesAny(id, ['motorway', 'trunk', 'primary', 'secondary'])
+              ? palette.roadMajor
+              : palette.roadMinor,
+          },
+        };
+      }
+    }
+
+    // 6. 3D 建築物擠出圖層：還原真實建築 colour、遮蔽已替換語意古蹟的 osm_id
+    if (type === 'fill-extrusion' && (srcLayer === 'building' || matchesAny(id, ['building']))) {
+      hasBuilding3dLayer = true;
+      return {
+        ...layer,
+        id: 'building-3d',
+        minzoom: 12.5,
+        filter: buildBuildingFilter(excludedOsmIds),
+        paint: {
+          ...(layer.paint || {}),
+          'fill-extrusion-color': buildBuildingColorExpression(palette),
+          'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 9],
+          'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+          'fill-extrusion-opacity': dark ? 0.9 : 0.92,
+          'fill-extrusion-vertical-gradient': true,
+        },
+      };
+    }
+
+    // 7. 2D 建築底影（在低縮放時顯示柔和輪廓）
+    if (type === 'fill' && srcLayer === 'building') {
+      return {
+        ...layer,
+        paint: {
+          ...(layer.paint || {}),
+          'fill-color': dark ? '#202937' : '#E5DAC8',
+          'fill-outline-color': dark ? '#2E3A4D' : '#D5C6B3',
+        },
+      };
+    }
+
+    // 8. 夜間模式文字標籤配色強化可讀性
+    if (dark && type === 'symbol') {
+      return {
+        ...layer,
+        paint: {
+          ...(layer.paint || {}),
+          'text-color': palette.labelText,
+          'text-halo-color': palette.labelHalo,
+          'text-halo-width': 1.4,
+        },
+      };
+    }
+
+    return layer;
+  });
+
+  // 若基礎樣式沒有內建 fill-extrusion 圖層且存在 building 向量來源，主動補上 building-3d
+  if (!hasBuilding3dLayer && buildingSourceName) {
+    const firstSymbolIdx = style.layers.findIndex((l) => l.type === 'symbol');
+    const buildingLayer = {
+      id: 'building-3d',
+      type: 'fill-extrusion',
+      source: buildingSourceName,
+      'source-layer': buildingSourceLayer,
+      minzoom: 12.5,
+      filter: buildBuildingFilter(excludedOsmIds),
+      paint: {
+        'fill-extrusion-color': buildBuildingColorExpression(palette),
+        'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 9],
+        'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+        'fill-extrusion-opacity': dark ? 0.9 : 0.92,
+        'fill-extrusion-vertical-gradient': true,
+      },
+    };
+    if (firstSymbolIdx >= 0) {
+      style.layers.splice(firstSymbolIdx, 0, buildingLayer);
+    } else {
+      style.layers.push(buildingLayer);
+    }
+  }
+
+  // 全域環境光與方向光（強化 3D 建築立體陰影層次）
+  style.light = dark
+    ? {
+        anchor: 'viewport',
+        color: '#A9C8F5',
+        intensity: 0.42,
+        position: [1.3, 210, 38],
+      }
+    : {
+        anchor: 'viewport',
+        color: '#FFF6E8',
+        intensity: 0.46,
+        position: [1.35, 195, 48],
+      };
+
+  return style;
+}
+
+/**
+ * 離線或向量底圖暫時無法連線時的極簡 3D 備援樣式（確保 Three.js 建築、懸停標點與空中弧線永不中斷）
+ */
+export function createOfflineFallback3DStyle({ dark = false } = {}) {
+  const palette = dark ? NIGHT_PALETTE : DAY_PALETTE;
+  return {
+    version: 8,
+    name: dark ? '漫旅 3D 離線深色底圖' : '漫旅 3D 離線日光底圖',
+    sources: {},
+    light: dark
+      ? { anchor: 'viewport', color: '#A9C8F5', intensity: 0.42, position: [1.3, 210, 38] }
+      : { anchor: 'viewport', color: '#FFF6E8', intensity: 0.46, position: [1.35, 195, 48] },
+    layers: [
+      {
+        id: 'background',
+        type: 'background',
+        paint: {
+          'background-color': palette.background,
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * 載入並快取 OpenFreeMap Liberty 基礎樣式，套用漫旅 3D 語意配色後回傳
+ */
+export async function loadSemantic3DStyle({ dark = false, excludedOsmIds = [], signal } = {}) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return createOfflineFallback3DStyle({ dark });
+  }
+
+  if (!cachedBaseLibertyStyle) {
+    if (lastStyleFetchFailedAt > 0 && Date.now() - lastStyleFetchFailedAt < 60000) {
+      return createOfflineFallback3DStyle({ dark });
+    }
+    if (!pendingStyleFetch) {
+      pendingStyleFetch = (async () => {
+        const timeoutCtrl = new AbortController();
+        const timer = setTimeout(() => timeoutCtrl.abort(), 7000);
+        try {
+          const res = await fetch(OPENFREEMAP_STYLE_URL, {
+            signal: timeoutCtrl.signal,
+            mode: 'cors',
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const json = await res.json();
+          if (json && Array.isArray(json.layers)) {
+            cachedBaseLibertyStyle = json;
+            lastStyleFetchFailedAt = 0;
+            return json;
+          }
+          throw new Error('Invalid style payload');
+        } catch (err) {
+          lastStyleFetchFailedAt = Date.now();
+          throw err;
+        } finally {
+          clearTimeout(timer);
+          pendingStyleFetch = null;
+        }
+      })();
+    }
+
+    try {
+      await pendingStyleFetch;
+    } catch {
+      return createOfflineFallback3DStyle({ dark });
+    }
+  }
+
+  if (signal?.aborted) {
+    return createOfflineFallback3DStyle({ dark });
+  }
+
+  return buildSemantic3DStyle(cachedBaseLibertyStyle, { dark, excludedOsmIds });
+}
+
+/**
+ * 即時更新已掛載地圖的 building-3d 遮罩（當 Overpass 抓到神社／城堡／城牆後立即隱藏下方公寓方塊）
+ */
+export function updateBuildingExclusionFilter(map, excludedOsmIds = []) {
+  if (!map || typeof map.getLayer !== 'function') return;
+  if (!map.getLayer('building-3d')) return;
+  try {
+    map.setFilter('building-3d', buildBuildingFilter(excludedOsmIds));
+  } catch {
+    // 樣式切換過渡中靜默忽略
+  }
+}

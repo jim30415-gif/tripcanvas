@@ -191,6 +191,8 @@
       <!-- ==================== 中間主畫面：Google 地圖互動區（isolation: isolate） ==================== -->
       <section id="panel-map" class="map-wrapper block">
         <div id="map"></div>
+        <!-- 3D 實景建模圖層（按需動態載入 MapLibre GL JS + Three.js，切換回 2D 時保留底層地圖不重複扣額度） -->
+        <div id="map-3d" class="map-3d-container hidden" aria-label="3D 實景地圖"></div>
         <!-- 深色模式專屬：非互動式夜空流星彩蛋圖層 -->
         <div id="night-sky-easter-egg" class="night-sky-layer" aria-hidden="true"></div>
 
@@ -220,7 +222,7 @@
 
         <!-- 左上角精簡浮動膠囊：目前編輯圖層 ＋ 全螢幕地圖切換（電腦版同時收合／還原左右欄） -->
         <div id="map-top-left-hud" class="absolute top-3 left-3 z-[450] flex items-center gap-2 pointer-events-none transition-all duration-200">
-          <div class="pointer-events-auto bg-owl-panel/90 backdrop-blur-md border border-owl-border shadow-float rounded-2xl px-3.5 py-2 flex items-center gap-2 max-w-[calc(100vw-130px)] sm:max-w-[230px] lg:max-w-[195px] xl:max-w-[260px]">
+          <div class="pointer-events-auto bg-owl-panel/90 backdrop-blur-md border border-owl-border shadow-float rounded-2xl px-3.5 py-2 flex items-center gap-2 max-w-[calc(100vw-232px)] sm:max-w-[220px] lg:max-w-[195px] xl:max-w-[260px]">
             <span id="map-active-day-dot" class="w-3 h-3 rounded-full shrink-0 ring-2 ring-owl-softBg"></span>
             <span id="map-active-day-name" class="text-sm font-extrabold text-owl-text truncate">Day 1</span>
           </div>
@@ -236,8 +238,19 @@
           </button>
         </div>
 
-        <!-- 右上角極簡控制鈕：夜間深色模式切換 ＋ 局部放大密集區 ＋ 定位目前位置 -->
+        <!-- 右上角極簡控制鈕：3D 實景切換 ＋ 夜間深色模式切換 ＋ 局部放大密集區 ＋ 定位目前位置 -->
         <div id="map-top-right-hud" class="absolute top-3 right-3 z-[450] flex items-center gap-2 transition-all duration-200">
+          <button
+            id="btn-toggle-map-3d"
+            type="button"
+            title="切換 3D 實景建築與空中路線模式"
+            aria-label="切換 3D 實景地圖模式"
+            aria-pressed="false"
+            class="map-3d-toggle-btn bg-owl-panel/90 hover:bg-owl-softBg backdrop-blur-md border border-owl-border shadow-float rounded-2xl h-10 px-3 text-xs font-extrabold tracking-wide text-owl-text hover:text-owl-primaryDeep flex items-center justify-center gap-1 shrink-0"
+          >
+            <i data-lucide="box" class="w-3.5 h-3.5 shrink-0"></i>
+            <span id="label-toggle-map-3d">3D</span>
+          </button>
           <button
             id="btn-toggle-theme"
             type="button"
@@ -282,6 +295,43 @@
         <div id="google-zoom-controls" class="hidden absolute z-[450] flex flex-col overflow-hidden rounded-2xl bg-owl-panel/95 backdrop-blur-md border border-owl-border shadow-float transition-all duration-200">
           <button id="btn-gmap-zoom-in" type="button" title="放大地圖" aria-label="放大地圖" class="w-9 h-9 flex items-center justify-center text-owl-text hover:bg-owl-softBg font-extrabold text-lg leading-none border-b border-owl-border/80 transition active:scale-95">+</button>
           <button id="btn-gmap-zoom-out" type="button" title="縮小地圖" aria-label="縮小地圖" class="w-9 h-9 flex items-center justify-center text-owl-text hover:bg-owl-softBg font-extrabold text-lg leading-none transition active:scale-95">−</button>
+        </div>
+
+        <!-- 3D 實景專屬鏡頭控制膠囊（傾斜俯角切換 ＋ 指北羅盤歸正 ＋ 環景巡航） -->
+        <div id="map-3d-controls" class="hidden map-3d-hud-controls absolute z-[455] flex flex-col overflow-hidden rounded-2xl bg-owl-panel/95 backdrop-blur-md border border-owl-border shadow-float">
+          <button
+            id="btn-map-3d-tilt"
+            type="button"
+            title="切換 3D 俯視傾斜角（38° / 54° / 64°）"
+            aria-label="切換 3D 俯視傾斜角"
+            class="map-3d-hud-btn border-b border-owl-border/80"
+          >
+            <span id="map-3d-tilt-label" class="text-[11px] font-extrabold tabular-nums-strict leading-none">54°</span>
+          </button>
+          <button
+            id="btn-map-3d-north"
+            type="button"
+            title="羅盤歸正朝北"
+            aria-label="羅盤歸正朝北"
+            class="map-3d-hud-btn border-b border-owl-border/80"
+          >
+            <span id="map-3d-compass-needle" class="map-3d-compass-needle" aria-hidden="true">
+              <svg viewBox="0 0 20 20" class="w-4 h-4">
+                <polygon points="10,2 13,10 10,8.5 7,10" fill="#D44638"></polygon>
+                <polygon points="10,18 13,10 10,11.5 7,10" fill="currentColor" opacity="0.45"></polygon>
+              </svg>
+            </span>
+          </button>
+          <button
+            id="btn-map-3d-orbit"
+            type="button"
+            title="開始／暫停 3D 環景慢速旋轉"
+            aria-label="切換 3D 環景旋轉"
+            aria-pressed="false"
+            class="map-3d-hud-btn"
+          >
+            <i data-lucide="orbit" class="w-4 h-4"></i>
+          </button>
         </div>
 
         <!-- 電腦／平板版（>= lg）：自動置中於兩側浮動工作區中央走廊的圓弧總支出膠囊與展開明細 -->
