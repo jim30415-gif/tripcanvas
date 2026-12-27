@@ -31,7 +31,8 @@ function finalizePixelTexture(canvas, { repeatX = 1, repeatY = 1, srgb = true } 
   if (srgb && THREE.SRGBColorSpace) {
     tex.colorSpace = THREE.SRGBColorSpace;
   }
-  tex.anisotropy = 4;
+  // 麥塊像素風格不需各向異性過濾，設為 1 可省下行動端 GPU 4 倍貼圖採樣開銷
+  tex.anisotropy = 1;
   tex.needsUpdate = true;
   return tex;
 }

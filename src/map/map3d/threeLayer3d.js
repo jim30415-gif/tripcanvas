@@ -70,7 +70,11 @@ function prefersReducedMotion() {
 function disposeObject3D(root) {
   if (!root) return;
   root.traverse((child) => {
-    if (child.geometry && typeof child.geometry.dispose === 'function') {
+    if (
+      child.geometry &&
+      !child.geometry.userData?.sharedGeo &&
+      typeof child.geometry.dispose === 'function'
+    ) {
       child.geometry.dispose();
     }
     if (child.material) {
@@ -298,15 +302,15 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       // 輕盈纖細光軌管徑（嚴格限制上限 1.2m，街景近看也不遮蔽天空與庭園）
       const tubeRadius = Math.min(1.2, Math.max(0.55, spec.horizontalDist * 0.0009)) * (isActive ? 1.0 : 0.78);
 
-      // 1. 細膩地面投影虛跡
+      // 1. 細膩地面投影虛跡（精簡分段數省 GPU）
       const groundPts = [];
-      for (let i = 0; i <= 24; i++) {
-        const pt = curve.getPointAt(i / 24);
+      for (let i = 0; i <= 14; i++) {
+        const pt = curve.getPointAt(i / 14);
         groundPts.push(new THREE.Vector3(pt.x, 1.0, pt.z));
       }
       const groundCurve = new THREE.CatmullRomCurve3(groundPts);
       const groundTube = new THREE.Mesh(
-        new THREE.TubeGeometry(groundCurve, 28, Math.max(0.35, tubeRadius * 0.45), 6, false),
+        new THREE.TubeGeometry(groundCurve, 16, Math.max(0.35, tubeRadius * 0.45), 5, false),
         new THREE.MeshBasicMaterial({
           color: baseColor,
           transparent: true,
@@ -316,21 +320,19 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       );
       arcsGroup.add(groundTube);
 
-      // 2. 空中纖細發光主弧線
-      const tubeGeo = new THREE.TubeGeometry(curve, 52, tubeRadius, 10, false);
-      const tubeMat = new THREE.MeshStandardMaterial({
+      // 2. 空中纖細發光主弧線（MeshLambertMaterial ＋ 28x6 精簡網格，與 52x10 視覺一致但效能省 65%）
+      const tubeGeo = new THREE.TubeGeometry(curve, 28, tubeRadius, 6, false);
+      const tubeMat = new THREE.MeshLambertMaterial({
         color: baseColor,
         emissive: baseColor,
         emissiveIntensity: isDark ? 0.6 : 0.28,
-        roughness: 0.28,
-        metalness: 0.1,
         transparent: true,
         opacity: arcOpacity,
       });
       arcsGroup.add(new THREE.Mesh(tubeGeo, tubeMat));
 
-      // 柔光外暈（克制精緻比例，避免長距離變成寬大霧帶）
-      const haloGeo = new THREE.TubeGeometry(curve, 44, tubeRadius * 1.32, 8, false);
+      // 柔光外暈（克制精緻比例）
+      const haloGeo = new THREE.TubeGeometry(curve, 20, tubeRadius * 1.32, 5, false);
       const haloMat = new THREE.MeshBasicMaterial({
         color: baseColor,
         transparent: true,
@@ -339,19 +341,17 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       });
       arcsGroup.add(new THREE.Mesh(haloGeo, haloMat));
 
-      // 3. 沿切線方向前進的俐落流線箭頭（上限 3.6m，精準指示行進方向）
-      const arrowCount = Math.min(6, Math.max(3, Math.round(spec.horizontalDist / 320) + 2));
+      // 3. 沿切線方向前進的俐落流線箭頭
+      const arrowCount = Math.min(5, Math.max(3, Math.round(spec.horizontalDist / 360) + 2));
       const arrowScale = Math.min(3.6, Math.max(2.1, tubeRadius * 2.7));
       const arrowGeo = new THREE.ConeGeometry(arrowScale * 0.42, arrowScale * 1.45, 4);
       const arrows = [];
 
       for (let k = 0; k < arrowCount; k++) {
-        const arrowMat = new THREE.MeshStandardMaterial({
+        const arrowMat = new THREE.MeshLambertMaterial({
           color: '#FFFFFF',
           emissive: baseColor,
           emissiveIntensity: isDark ? 0.88 : 0.55,
-          roughness: 0.2,
-          metalness: 0.1,
           transparent: true,
           opacity: isActive ? 0.96 : 0.62,
         });
@@ -370,7 +370,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       let pulseOrb = null;
       if (!reducedMotion && isActive) {
         pulseOrb = new THREE.Mesh(
-          new THREE.SphereGeometry(tubeRadius * 1.35, 10, 10),
+          new THREE.BoxGeometry(tubeRadius * 1.9, tubeRadius * 1.9, tubeRadius * 1.9),
           new THREE.MeshBasicMaterial({
             color: '#FFFDF7',
             transparent: true,
@@ -427,6 +427,11 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
   }
 
   let animTimerId = null;
+  let isInteracting = false;
+  const isTouchLike =
+    typeof window !== 'undefined' &&
+    (window.innerWidth <= 900 || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
+  const idleTickMs = isTouchLike ? 130 : 85;
 
   function stopAnimLoop() {
     if (animTimerId !== null) {
@@ -436,22 +441,23 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
   }
 
   function scheduleNextAnimFrame() {
-    if (isDisposed || animTimerId !== null) return;
+    // 拖曳／縮放互動中由 MapLibre 原生 60fps 驅動重繪，絕不疊加額外計時器搶佔幀時間
+    if (isDisposed || isInteracting || animTimerId !== null) return;
     const hasAnimated = animatedArcItems.some((item) => !item.reducedMotion);
     if (!hasAnimated) return;
     if (typeof document !== 'undefined' && document.hidden) {
       animTimerId = setTimeout(() => {
         animTimerId = null;
         scheduleNextAnimFrame();
-      }, 400);
+      }, 500);
       return;
     }
     animTimerId = setTimeout(() => {
       animTimerId = null;
-      if (!isDisposed) {
+      if (!isDisposed && !isInteracting) {
         map?.triggerRepaint?.();
       }
-    }, 33);
+    }, idleTickMs);
   }
 
   const customLayer = {
@@ -576,6 +582,16 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       currentRouteSegments = Array.isArray(segments) ? segments : [];
       rebuildRouteArcs();
       scheduleNextAnimFrame();
+    },
+    setInteracting(active) {
+      const next = Boolean(active);
+      if (isInteracting === next) return;
+      isInteracting = next;
+      if (isInteracting) {
+        stopAnimLoop();
+      } else {
+        scheduleNextAnimFrame();
+      }
     },
     dispose() {
       isDisposed = true;

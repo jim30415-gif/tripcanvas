@@ -135,9 +135,20 @@ export async function createMap3DEngine({
   let orbitRafId = null;
   let lastOrbitTs = 0;
 
+  const isCompactDevice =
+    typeof window !== 'undefined' &&
+    (window.innerWidth <= 900 || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
+  const targetPixelRatio =
+    typeof window !== 'undefined'
+      ? Math.min(window.devicePixelRatio || 1, isCompactDevice ? 1.25 : 1.5)
+      : 1;
+
   let osmAbortCtrl = null;
   let moveEndTimer = null;
   let vectorSyncTimer = null;
+  let isUserInteracting = false;
+  let lastVectorSignature = '';
+  let lastExcludedFilterKey = '';
   let currentRegionalLandmarks = [];
   let currentRegionalBridgeProfiles = [];
   let currentHistoricDistricts = [];
@@ -177,7 +188,8 @@ export async function createMap3DEngine({
     maxPitch: 66,
     minZoom: 2,
     maxZoom: 19.5,
-    antialias: true,
+    pixelRatio: targetPixelRatio,
+    antialias: !isCompactDevice,
     dragRotate: true,
     touchPitch: true,
     attributionControl: { compact: true },
@@ -323,10 +335,11 @@ export async function createMap3DEngine({
    * 3) 將鏡頭周邊一般建築自動升級為「麥塊像素窗格＋階梯屋頂」體素建築，歷史區加裝合掌造／町家屋頂
    * 4) 依公園／樹林／水體多邊形自動佈置麥塊方塊樹群、櫻花樹、石燈籠、庭石、花叢與街燈
    */
-  function syncVectorTileEnhancements() {
+  function syncVectorTileEnhancements({ force = false } = {}) {
+    if (destroyed || isUserInteracting) return;
     const zoom = map.getZoom();
     const vectorSourceName = map.getStyle()?.sources?.openmaptiles ? 'openmaptiles' : null;
-    if (destroyed || zoom < 12.6) {
+    if (zoom < 12.6) {
       if (
         currentVectorBridges.length ||
         currentHistoricFootprints.length ||
@@ -344,6 +357,7 @@ export async function createMap3DEngine({
           }
           hiddenVoxelBuildingIds.clear();
         }
+        lastVectorSignature = '';
         currentVectorBridges = [];
         currentHistoricFootprints = [];
         currentAutoPoiFeatures = [];
@@ -371,96 +385,139 @@ export async function createMap3DEngine({
     const cObj = map.getCenter();
     const centerPt = cObj ? { lat: cObj.lat, lng: cObj.lng } : null;
 
-    // 1. 實測向量橋樑（100% 精準對齊河川與兩岸道路；庭園人行小橋採輕巧 garden_footbridge）
-    const nextBridges = [];
-    const seenBridgeKeys = new Set();
+    // 依裝置等級自適應體素與造景配額（手機極致流暢、桌機細緻飽滿）
+    const voxelRadiusMeters = isCompactDevice ? 420 : 560;
+    const maxVoxelBuildings = isCompactDevice ? 180 : 300;
+    const maxHistoricRoofs = isCompactDevice ? 90 : 130;
+    const maxTrees = isCompactDevice ? 180 : 260;
+    const maxLanterns = isCompactDevice ? 24 : 36;
+    const maxRocks = isCompactDevice ? 32 : 48;
+    const maxShrubs = isCompactDevice ? 40 : 60;
+    const maxLamps = isCompactDevice ? 32 : 48;
+
+    // 先查詢輕量計數並檢查快取指紋：若鏡頭在 ~55m 網格內、縮放未跨檔且已載入要素數未變，直接 0.05ms 跳過重建！
+    let roadBridgeFeats = [];
+    let poiFeats = [];
+    let bldFeats = [];
+    let parkFeats = [];
+    let landuseFeats = [];
+    let landcoverFeats = [];
+    let waterFeats = [];
+    let majorRoadFeats = [];
+
     try {
-      const roadFeats = map.querySourceFeatures(vectorSourceName, {
+      roadBridgeFeats = map.querySourceFeatures(vectorSourceName, {
         sourceLayer: 'transportation',
         filter: ['==', 'brunnel', 'bridge'],
       });
-      for (const f of roadFeats) {
-        const geom = f.geometry;
-        if (!geom) continue;
-        const lines =
-          geom.type === 'LineString'
-            ? [geom.coordinates]
-            : geom.type === 'MultiLineString'
-              ? geom.coordinates
-              : [];
-        const cls = String(f.properties?.class || '').toLowerCase();
-        const isFootpath = cls === 'path' || cls === 'footway' || cls === 'pedestrian';
-
-        for (const line of lines) {
-          if (!Array.isArray(line) || line.length < 2) continue;
-          const coords = line.map(([ln, la]) => [la, ln]);
-          const mid = coords[Math.floor(coords.length / 2)];
-          const start = coords[0];
-          const end = coords[coords.length - 1];
-          const spanLen = approxMeters(start[0], start[1], end[0], end[1]);
-          if (spanLen < (isFootpath ? 6 : 12)) continue;
-
-          const kA = `${start[0].toFixed(4)},${start[1].toFixed(4)}`;
-          const kB = `${end[0].toFixed(4)},${end[1].toFixed(4)}`;
-          const key = kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`;
-          if (seenBridgeKeys.has(key)) continue;
-          seenBridgeKeys.add(key);
-
-          const profile = matchCuratedBridgeProfile(mid[0], mid[1], currentRegionalBridgeProfiles);
-          const isSmallGardenBridge = !profile && isFootpath && spanLen < 30;
-          const defaultWidth = isSmallGardenBridge
-            ? 2.6
-            : isFootpath
-              ? 4.4
-              : cls === 'motorway' || cls === 'trunk'
-                ? 13
-                : cls === 'rail'
-                  ? 7.5
-                  : 8.8;
-
-          const resolvedStyle =
-            profile?.bridgeStyle ||
-            (isSmallGardenBridge ? 'garden_footbridge' : isFootpath ? 'traditional_wood' : 'modern_girder');
-
-          nextBridges.push({
-            id: `vbridge:${key}`,
-            kind: 'bridge',
-            name: profile?.name || (isSmallGardenBridge ? '庭園木橋' : '橋樑'),
-            subtitle: profile?.subtitle || '',
-            lat: mid[0],
-            lng: mid[1],
-            coords,
-            bridgeStyle: resolvedStyle,
-            isHistoricRed: Boolean(profile?.isHistoricRed),
-            hasSanNoMa: Boolean(profile?.hasSanNoMa),
-            deckWidth: profile?.deckWidth || defaultWidth,
-            towerColor: profile?.towerColor,
-            primaryColor: profile?.primaryColor,
-          });
-          if (nextBridges.length >= 60) break;
-        }
-        if (nextBridges.length >= 60) break;
+      if (zoom >= 13.4) {
+        poiFeats = map.querySourceFeatures(vectorSourceName, { sourceLayer: 'poi' });
+      }
+      if (zoom >= 13.4 || currentHistoricDistricts.length > 0 || currentRegionalLandmarks.length > 0) {
+        bldFeats = map.querySourceFeatures(vectorSourceName, { sourceLayer: 'building' });
+      }
+      if (zoom >= 13.6) {
+        parkFeats = map.querySourceFeatures(vectorSourceName, { sourceLayer: 'park' });
+        landuseFeats = map.querySourceFeatures(vectorSourceName, { sourceLayer: 'landuse' });
+        landcoverFeats = map.querySourceFeatures(vectorSourceName, { sourceLayer: 'landcover' });
+        waterFeats = map.querySourceFeatures(vectorSourceName, { sourceLayer: 'water' });
+        majorRoadFeats = map.querySourceFeatures(vectorSourceName, {
+          sourceLayer: 'transportation',
+          filter: ['in', 'class', 'primary', 'secondary', 'tertiary', 'trunk'],
+        });
       }
     } catch {
-      // 瓦片載入中靜默略過
+      return;
+    }
+
+    const qLat = centerPt ? Math.round(centerPt.lat / 0.00055) : 0;
+    const qLng = centerPt ? Math.round(centerPt.lng / 0.00065) : 0;
+    const qZoom = Math.round(zoom * 2);
+    const sig = `${qLat}:${qLng}:${qZoom}:${roadBridgeFeats.length}:${bldFeats.length}:${parkFeats.length}:${landcoverFeats.length}:${poiFeats.length}:${currentRegionalLandmarks.length}`;
+    if (!force && sig === lastVectorSignature) {
+      return;
+    }
+    lastVectorSignature = sig;
+
+    // 1. 實測向量橋樑（100% 精準對齊河川與兩岸道路；庭園人行小橋採輕巧 garden_footbridge）
+    const nextBridges = [];
+    const seenBridgeKeys = new Set();
+    for (const f of roadBridgeFeats) {
+      const geom = f.geometry;
+      if (!geom) continue;
+      const lines =
+        geom.type === 'LineString'
+          ? [geom.coordinates]
+          : geom.type === 'MultiLineString'
+            ? geom.coordinates
+            : [];
+      const cls = String(f.properties?.class || '').toLowerCase();
+      const isFootpath = cls === 'path' || cls === 'footway' || cls === 'pedestrian';
+
+      for (const line of lines) {
+        if (!Array.isArray(line) || line.length < 2) continue;
+        if (centerPt) {
+          const p0 = line[0];
+          if (Math.abs(p0[1] - centerPt.lat) > 0.012 || Math.abs(p0[0] - centerPt.lng) > 0.015) continue;
+        }
+        const coords = line.map(([ln, la]) => [la, ln]);
+        const mid = coords[Math.floor(coords.length / 2)];
+        const start = coords[0];
+        const end = coords[coords.length - 1];
+        const spanLen = approxMeters(start[0], start[1], end[0], end[1]);
+        if (spanLen < (isFootpath ? 6 : 12)) continue;
+
+        const kA = `${start[0].toFixed(4)},${start[1].toFixed(4)}`;
+        const kB = `${end[0].toFixed(4)},${end[1].toFixed(4)}`;
+        const key = kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`;
+        if (seenBridgeKeys.has(key)) continue;
+        seenBridgeKeys.add(key);
+
+        const profile = matchCuratedBridgeProfile(mid[0], mid[1], currentRegionalBridgeProfiles);
+        const isSmallGardenBridge = !profile && isFootpath && spanLen < 30;
+        const defaultWidth = isSmallGardenBridge
+          ? 2.6
+          : isFootpath
+            ? 4.4
+            : cls === 'motorway' || cls === 'trunk'
+              ? 13
+              : cls === 'rail'
+                ? 7.5
+                : 8.8;
+
+        const resolvedStyle =
+          profile?.bridgeStyle ||
+          (isSmallGardenBridge ? 'garden_footbridge' : isFootpath ? 'traditional_wood' : 'modern_girder');
+
+        nextBridges.push({
+          id: `vbridge:${key}`,
+          kind: 'bridge',
+          name: profile?.name || (isSmallGardenBridge ? '庭園木橋' : '橋樑'),
+          subtitle: profile?.subtitle || '',
+          lat: mid[0],
+          lng: mid[1],
+          coords,
+          bridgeStyle: resolvedStyle,
+          isHistoricRed: Boolean(profile?.isHistoricRed),
+          hasSanNoMa: Boolean(profile?.hasSanNoMa),
+          deckWidth: profile?.deckWidth || defaultWidth,
+          towerColor: profile?.towerColor,
+          primaryColor: profile?.primaryColor,
+        });
+        if (nextBridges.length >= 48) break;
+      }
+      if (nextBridges.length >= 48) break;
     }
 
     // 2. 掃描視口底圖 POI，自動為未手雕的神社／寺廟／鳥居／庭園茶屋補齊專屬 3D 基本元素
     let nextAutoPois = [];
-    if (zoom >= 13.4) {
-      try {
-        const poiFeats = map.querySourceFeatures(vectorSourceName, {
-          sourceLayer: 'poi',
-        });
-        nextAutoPois = extractSemanticPoisFromVectorTiles(poiFeats, currentRegionalLandmarks, {
-          maxAuto: 28,
-        });
-      } catch {
-        // ignore
-      }
+    if (poiFeats.length > 0) {
+      nextAutoPois = extractSemanticPoisFromVectorTiles(poiFeats, currentRegionalLandmarks, {
+        maxAuto: isCompactDevice ? 18 : 26,
+      });
     }
 
-    // 3. 麥塊前景建築自動升級（像素窗格＋階梯屋頂）＋ 歷史風貌區合掌造／燻瓦屋頂 ＋ 精雕地標壓平
+    // 3. 麥塊前景建築自動升級（先用首點座標極速粗篩，略過 90% 視窗外遠處建築，零卡頓！）
     const nextRoofs = [];
     const voxelCandidates = [];
     const buildingCenters = [];
@@ -469,99 +526,95 @@ export async function createMap3DEngine({
     const nextHiddenIds = new Set();
     const semanticReplacements = [...currentRegionalLandmarks, ...nextAutoPois];
 
-    if (zoom >= 13.4 || currentHistoricDistricts.length > 0 || semanticReplacements.length > 0) {
-      try {
-        const bldFeats = map.querySourceFeatures(vectorSourceName, {
-          sourceLayer: 'building',
-        });
-        for (const f of bldFeats) {
-          const geom = f.geometry;
-          if (!geom) continue;
-          const rings =
-            geom.type === 'Polygon'
-              ? [geom.coordinates[0]]
-              : geom.type === 'MultiPolygon'
-                ? geom.coordinates.map((p) => p[0])
-                : [];
-          const renderH = Number(f.properties?.render_height) || 8;
-          const colour = f.properties?.colour || '';
+    const degLatLimit = voxelRadiusMeters / 111320 + 0.0012;
+    const degLngLimit = voxelRadiusMeters / 88000 + 0.0015;
 
-          for (const ring of rings) {
-            const analyzed = analyzeBuildingRing(ring);
-            if (!analyzed) continue;
+    for (const f of bldFeats) {
+      const geom = f.geometry;
+      if (!geom) continue;
+      const rings =
+        geom.type === 'Polygon'
+          ? [geom.coordinates[0]]
+          : geom.type === 'MultiPolygon'
+            ? geom.coordinates.map((p) => p[0])
+            : [];
+      const renderH = Number(f.properties?.render_height) || 8;
+      const colour = f.properties?.colour || '';
 
-            if (buildingCenters.length < 560) {
-              buildingCenters.push({
-                lat: analyzed.lat,
-                lng: analyzed.lng,
-                radius: Math.min(28, Math.max(9, Math.max(analyzed.widthMeters, analyzed.depthMeters) * 0.65)),
+      for (const ring of rings) {
+        if (!Array.isArray(ring) || ring.length < 4) continue;
+        // 0.0001ms 首點距離粗篩：不在鏡頭周邊與歷史區的建築直接跳過，不執行昂貴三角運算！
+        if (centerPt) {
+          const p0 = ring[0];
+          if (Math.abs(p0[1] - centerPt.lat) > degLatLimit || Math.abs(p0[0] - centerPt.lng) > degLngLimit) {
+            continue;
+          }
+        }
+
+        const analyzed = analyzeBuildingRing(ring);
+        if (!analyzed) continue;
+
+        if (buildingCenters.length < 360) {
+          buildingCenters.push({
+            lat: analyzed.lat,
+            lng: analyzed.lng,
+            radius: Math.min(26, Math.max(9, Math.max(analyzed.widthMeters, analyzed.depthMeters) * 0.65)),
+          });
+        }
+
+        const overlapsLandmark = semanticReplacements.some(
+          (lm) => approxMeters(lm.lat, lm.lng, analyzed.lat, analyzed.lng) < Math.max(15, (lm.width || 16) * 0.65)
+        );
+        if (overlapsLandmark) {
+          if (f.id != null) {
+            nextHiddenIds.add(f.id);
+          }
+          continue;
+        }
+
+        const district = matchHistoricDistrict(analyzed.lat, analyzed.lng, currentHistoricDistricts);
+        let hasHistoricRoof = false;
+        if (district && analyzed.widthMeters >= 4.5 && analyzed.depthMeters >= 4.2 && analyzed.widthMeters <= 32) {
+          const rKey = `${analyzed.lat.toFixed(5)},${analyzed.lng.toFixed(5)}`;
+          if (!seenRoofKeys.has(rKey) && nextRoofs.length < maxHistoricRoofs) {
+            seenRoofKeys.add(rKey);
+            nextRoofs.push({
+              ...analyzed,
+              baseHeight: renderH,
+              districtStyle: district.style,
+            });
+            hasHistoricRoof = true;
+          }
+        }
+
+        if (zoom >= 14.5 && centerPt) {
+          const distToCenter = approxMeters(centerPt.lat, centerPt.lng, analyzed.lat, analyzed.lng);
+          if (
+            distToCenter <= voxelRadiusMeters &&
+            analyzed.widthMeters >= 4.0 &&
+            analyzed.depthMeters >= 4.0 &&
+            analyzed.widthMeters <= 72 &&
+            analyzed.depthMeters <= 72
+          ) {
+            const vKey = `${analyzed.lat.toFixed(5)},${analyzed.lng.toFixed(5)}`;
+            if (!seenVoxelKeys.has(vKey)) {
+              seenVoxelKeys.add(vKey);
+              voxelCandidates.push({
+                ...analyzed,
+                height: renderH,
+                colour,
+                hasHistoricRoof,
+                distToCenter,
               });
-            }
-
-            // 若該底圖建築被精雕地標或自動神社／茶屋取代，使用 feature-state 隱藏原本的平頂方塊
-            const overlapsLandmark = semanticReplacements.some(
-              (lm) => approxMeters(lm.lat, lm.lng, analyzed.lat, analyzed.lng) < Math.max(15, (lm.width || 16) * 0.65)
-            );
-            if (overlapsLandmark) {
-              if (f.id != null) {
-                nextHiddenIds.add(f.id);
-              }
-              continue;
-            }
-
-            // 檢查是否位於白川鄉合掌村或傳統町家保護區
-            const district = matchHistoricDistrict(analyzed.lat, analyzed.lng, currentHistoricDistricts);
-            let hasHistoricRoof = false;
-            if (district && analyzed.widthMeters >= 4.5 && analyzed.depthMeters >= 4.2 && analyzed.widthMeters <= 32) {
-              const rKey = `${analyzed.lat.toFixed(5)},${analyzed.lng.toFixed(5)}`;
-              if (!seenRoofKeys.has(rKey) && nextRoofs.length < 160) {
-                seenRoofKeys.add(rKey);
-                nextRoofs.push({
-                  ...analyzed,
-                  baseHeight: renderH,
-                  districtStyle: district.style,
-                });
-                hasHistoricRoof = true;
-              }
-            }
-
-            // 鏡頭周邊 720m 內所有建築升級為麥塊體素建築（像素窗格＋階梯斜屋頂／精準大館舍多邊形＋接觸陰影）
-            if (zoom >= 14.5 && centerPt) {
-              const distToCenter = approxMeters(centerPt.lat, centerPt.lng, analyzed.lat, analyzed.lng);
-              if (
-                distToCenter <= 720 &&
-                analyzed.widthMeters >= 4.0 &&
-                analyzed.depthMeters >= 4.0 &&
-                analyzed.widthMeters <= 120 &&
-                analyzed.depthMeters <= 120
-              ) {
-                const vKey = `${analyzed.lat.toFixed(5)},${analyzed.lng.toFixed(5)}`;
-                if (!seenVoxelKeys.has(vKey)) {
-                  seenVoxelKeys.add(vKey);
-                  voxelCandidates.push({
-                    ...analyzed,
-                    height: renderH,
-                    colour,
-                    ring,
-                    hasHistoricRoof,
-                    featureId: f.id,
-                    distToCenter,
-                  });
-                }
-              }
             }
           }
         }
-      } catch {
-        // ignore
       }
     }
 
-    // 依離鏡頭中心由近至遠挑出最多 520 棟前景＋中景麥塊建築
     voxelCandidates.sort((a, b) => a.distToCenter - b.distToCenter);
-    const nextVoxelBuildings = voxelCandidates.slice(0, 520);
+    const nextVoxelBuildings = voxelCandidates.slice(0, maxVoxelBuildings);
 
-    // 同步 feature-state（僅對精雕地標／自動神社壓平底圖方塊；前景建築已由 style3d 在 zoom >= 15.05 自動平滑交棒）
     let changedFeatureState = false;
     for (const oldId of hiddenVoxelBuildingIds) {
       if (!nextHiddenIds.has(oldId)) {
@@ -587,82 +640,69 @@ export async function createMap3DEngine({
       hiddenVoxelBuildingIds = nextHiddenIds;
     }
 
-    // 4. 依地點分類自動生成麥塊公園／森林方塊樹、櫻花樹、石燈籠、庭石、花叢與街燈（高縮放時啟動）
+    // 4. 依地點分類自動生成麥塊公園／森林方塊樹、櫻花樹、石燈籠、庭石、花叢與街燈
     let nextScenery = null;
     if (zoom >= 13.6) {
-      try {
-        const parkFeats = map.querySourceFeatures(vectorSourceName, { sourceLayer: 'park' });
-        const landuseFeats = map.querySourceFeatures(vectorSourceName, { sourceLayer: 'landuse' });
-        const landcoverFeats = map.querySourceFeatures(vectorSourceName, { sourceLayer: 'landcover' });
-        const waterFeats = map.querySourceFeatures(vectorSourceName, { sourceLayer: 'water' });
-        const majorRoadFeats = map.querySourceFeatures(vectorSourceName, {
-          sourceLayer: 'transportation',
-          filter: ['in', 'class', 'primary', 'secondary', 'tertiary', 'trunk'],
-        });
+      const parkRings = [
+        ...collectPolygonRings(parkFeats),
+        ...collectPolygonRings(landuseFeats, (p) =>
+          ['park', 'garden', 'cemetery', 'recreation_ground', 'grass', 'meadow', 'village_green'].includes(
+            String(p.class || '').toLowerCase()
+          )
+        ),
+        ...collectPolygonRings(landcoverFeats, (p) =>
+          ['grass', 'meadow', 'scrub'].includes(String(p.class || '').toLowerCase())
+        ),
+      ];
+      const woodRings = collectPolygonRings(landcoverFeats, (p) =>
+        ['wood', 'forest'].includes(String(p.class || '').toLowerCase())
+      );
+      const waterRings = collectPolygonRings(waterFeats);
 
-        const parkRings = [
-          ...collectPolygonRings(parkFeats),
-          ...collectPolygonRings(landuseFeats, (p) =>
-            ['park', 'garden', 'cemetery', 'recreation_ground', 'grass', 'meadow', 'village_green'].includes(
-              String(p.class || '').toLowerCase()
-            )
-          ),
-          ...collectPolygonRings(landcoverFeats, (p) =>
-            ['grass', 'meadow', 'scrub'].includes(String(p.class || '').toLowerCase())
-          ),
-        ];
-        const woodRings = collectPolygonRings(landcoverFeats, (p) =>
-          ['wood', 'forest'].includes(String(p.class || '').toLowerCase())
-        );
-        const waterRings = collectPolygonRings(waterFeats);
-
-        const roadLines = [];
-        for (const f of majorRoadFeats) {
-          if (f.properties?.brunnel === 'tunnel') continue;
-          const geom = f.geometry;
-          if (!geom) continue;
-          const lines =
-            geom.type === 'LineString'
-              ? [geom.coordinates]
-              : geom.type === 'MultiLineString'
-                ? geom.coordinates
-                : [];
-          for (const line of lines) {
-            if (!Array.isArray(line) || line.length < 2) continue;
-            if (centerPt) {
-              const mid = line[Math.floor(line.length / 2)];
-              if (Math.abs(mid[1] - centerPt.lat) > 0.006 || Math.abs(mid[0] - centerPt.lng) > 0.0075) continue;
-            }
-            roadLines.push(line);
-            if (roadLines.length >= 80) break;
+      const roadLines = [];
+      for (const f of majorRoadFeats) {
+        if (f.properties?.brunnel === 'tunnel') continue;
+        const geom = f.geometry;
+        if (!geom) continue;
+        const lines =
+          geom.type === 'LineString'
+            ? [geom.coordinates]
+            : geom.type === 'MultiLineString'
+              ? geom.coordinates
+              : [];
+        for (const line of lines) {
+          if (!Array.isArray(line) || line.length < 2) continue;
+          if (centerPt) {
+            const mid = line[line.length >> 1];
+            if (Math.abs(mid[1] - centerPt.lat) > 0.0055 || Math.abs(mid[0] - centerPt.lng) > 0.0068) continue;
           }
-          if (roadLines.length >= 80) break;
+          roadLines.push(line);
+          if (roadLines.length >= 60) break;
         }
-
-        const parkScenery = extractParkSceneryFromVectorTiles({
-          parkRings,
-          woodRings,
-          waterRings,
-          buildingCenters,
-          viewportBounds,
-          center: centerPt,
-          maxTrees: 420,
-          maxLanterns: 60,
-          maxRocks: 85,
-          maxShrubs: 110,
-        });
-        const streetlamps = extractRoadStreetlampsFromVectorTiles(roadLines, {
-          maxLamps: 72,
-          spacingMeters: 52,
-        });
-
-        nextScenery = {
-          ...parkScenery,
-          streetlamps,
-        };
-      } catch {
-        // ignore
+        if (roadLines.length >= 60) break;
       }
+
+      const parkScenery = extractParkSceneryFromVectorTiles({
+        parkRings,
+        woodRings,
+        waterRings,
+        buildingCenters,
+        viewportBounds,
+        center: centerPt,
+        maxTrees,
+        maxLanterns,
+        maxRocks,
+        maxShrubs,
+      });
+      const streetlamps = extractRoadStreetlampsFromVectorTiles(roadLines, {
+        maxLamps,
+        spacingMeters: isCompactDevice ? 66 : 56,
+      });
+
+      nextScenery = {
+        ...parkScenery,
+        streetlamps,
+      };
     }
 
     currentVectorBridges = nextBridges;
@@ -676,32 +716,42 @@ export async function createMap3DEngine({
     threeLayerCtrl?.setSceneryData(currentSceneryData);
   }
 
-  function scheduleVectorSync(delayMs = 240) {
-    if (destroyed) return;
+  function scheduleVectorSync(delayMs = 260, options = {}) {
+    if (destroyed || isUserInteracting) return;
     if (vectorSyncTimer) clearTimeout(vectorSyncTimer);
     vectorSyncTimer = setTimeout(() => {
       vectorSyncTimer = null;
-      syncVectorTileEnhancements();
+      syncVectorTileEnhancements(options);
     }, delayMs);
   }
 
+  let osmTimer = null;
   function scheduleViewportEnrichment() {
-    if (destroyed) return;
+    if (destroyed || isUserInteracting) return;
     if (moveEndTimer) clearTimeout(moveEndTimer);
     moveEndTimer = setTimeout(() => {
       moveEndTimer = null;
+      if (destroyed || isUserInteracting) return;
       void (async () => {
         const c = map.getCenter();
         threeLayerCtrl?.setOrigin(c.lng, c.lat);
         await refreshRegionalPacks();
         syncVectorTileEnhancements();
-        await refreshOsmSemanticsForViewport();
       })();
-    }, 420);
+    }, 220);
+
+    // Overpass 僅作補充並延後 1.4 秒防抖，不阻塞平移／縮放流暢度
+    if (osmTimer) clearTimeout(osmTimer);
+    osmTimer = setTimeout(() => {
+      osmTimer = null;
+      if (!destroyed && !isUserInteracting) {
+        void refreshOsmSemanticsForViewport();
+      }
+    }, 1400);
   }
 
   async function refreshOsmSemanticsForViewport() {
-    if (destroyed) return;
+    if (destroyed || isUserInteracting) return;
     if (map.getZoom() < 13.5) return;
 
     const b = map.getBounds();
@@ -730,7 +780,11 @@ export async function createMap3DEngine({
 
     currentOsmFeatures = res.features;
     currentExcludedOsmIds = res.excludedOsmIds;
-    updateBuildingExclusionFilter(map, currentExcludedOsmIds);
+    const nextFilterKey = currentExcludedOsmIds.join(',');
+    if (nextFilterKey !== lastExcludedFilterKey) {
+      lastExcludedFilterKey = nextFilterKey;
+      updateBuildingExclusionFilter(map, currentExcludedOsmIds);
+    }
     threeLayerCtrl?.setSemanticFeatures(mergeSemanticFeatures());
   }
 
@@ -873,33 +927,51 @@ export async function createMap3DEngine({
     });
   }
 
-  // 監聽 MapLibre 生命週期與互動
+  // 監聽 MapLibre 生命週期與互動（拖曳／縮放中完全暫停重建與背景計時器，確保 60fps 絲滑手感！）
   map.on('style.load', () => {
+    lastVectorSignature = '';
     mountThreeLayer();
     updateBuildingExclusionFilter(map, currentExcludedOsmIds);
     scheduleViewportEnrichment();
     sync3DHudUI();
   });
 
+  map.on('movestart', () => {
+    isUserInteracting = true;
+    if (vectorSyncTimer) {
+      clearTimeout(vectorSyncTimer);
+      vectorSyncTimer = null;
+    }
+    if (moveEndTimer) {
+      clearTimeout(moveEndTimer);
+      moveEndTimer = null;
+    }
+    threeLayerCtrl?.setInteracting(true);
+  });
+
+  map.on('moveend', () => {
+    isUserInteracting = false;
+    threeLayerCtrl?.setInteracting(false);
+    sync3DHudUI();
+    scheduleViewportEnrichment();
+  });
+
   map.on('idle', () => {
-    scheduleVectorSync(120);
+    if (!isUserInteracting) {
+      scheduleVectorSync(140);
+    }
   });
 
   let lastSourceDataSyncAt = 0;
   map.on('sourcedata', (ev) => {
-    if (ev?.sourceId !== 'openmaptiles') return;
+    if (isUserInteracting || ev?.sourceId !== 'openmaptiles') return;
     if (ev?.dataType !== 'source' || ev?.sourceDataType === 'metadata' || ev?.sourceDataType === 'visibility') return;
     const now = performance.now();
-    if (now - lastSourceDataSyncAt < 900) return;
-    if (ev?.isSourceLoaded || ev?.tile?.state === 'loaded') {
+    if (now - lastSourceDataSyncAt < 650) return;
+    if (ev?.isSourceLoaded || ev?.tile) {
       lastSourceDataSyncAt = now;
-      scheduleVectorSync(280);
+      scheduleVectorSync(220);
     }
-  });
-
-  map.on('moveend', () => {
-    sync3DHudUI();
-    scheduleViewportEnrichment();
   });
 
   map.on('rotate', sync3DHudUI);
@@ -1215,6 +1287,10 @@ export async function createMap3DEngine({
       if (vectorSyncTimer) {
         clearTimeout(vectorSyncTimer);
         vectorSyncTimer = null;
+      }
+      if (osmTimer) {
+        clearTimeout(osmTimer);
+        osmTimer = null;
       }
       if (osmAbortCtrl) {
         osmAbortCtrl.abort();

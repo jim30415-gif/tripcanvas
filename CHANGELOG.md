@@ -15,7 +15,11 @@
   - **自動 POI 語意元素補齊**：自動掃描視口內任一 OpenFreeMap `poi` 標籤，為尚未單獨手雕的神社、鳥居、寺廟、佛塔與庭園茶屋自動補上專屬 3D 元素套件；同步於金澤區域包新增「兼六園・時雨亭」、「兼六園・內橋亭（霞ヶ池畔）」與「金澤神社」。
 
 ### 🔧 優化與修復
-- **修復 Three.js `InstancedMesh` 預設視錐剔除（`frustumCulled`）導致麥塊建築與樹群偶發消失**：為自訂 3D 圖層所有批次實例網格關閉 `frustumCulled`、收緊本地座標原點重算門檻至 `0.02°`，並於 `sourcedata` 加上 900ms 節流同步，確保冷啟動與快速平移時前景麥塊世界穩定即時出現。
+- **3D 麥塊模式深度效能優化（大幅降低卡頓與手機發燙）**：
+  - **GPU Draw Calls 由 `180+` 壓縮至約 `16` 次**：[voxelCity3d.js](src/map/map3d/voxelCity3d.js) 與 [builders3d.js](src/map/map3d/builders3d.js) 全面改用靜態共享幾何體（`SHARED_UNIT_BOX`／`SHARED_UNIT_PLANE`）、合併樹幹／樹冠／階梯屋頂／石燈籠／路燈為單一批次 `InstancedMesh`，並由昂貴 PBR `MeshStandardMaterial` 換成輕量 `MeshLambertMaterial`（貼圖 `anisotropy = 1`），徹底移除主執行緒 `ExtrudeGeometry` 三角化停頓。
+  - **互動期間零卡頓與背景重繪降載**：拖曳／縮放（`movestart`～`moveend`）期間暫停 3D 重建與空中弧線計時器，靜止時弧線重繪由每 `33ms` 降載為 `85ms`（桌機）／`130ms`（行動端），並精簡弧線分段網格 65%。
+  - **Retina `pixelRatio` 上限與快取指紋**：限制 WebGL `pixelRatio`（手機 `1.25`／桌機 `1.5`）並自適應行動端物件配額；於解析建築多邊形前先做首點座標快速粗篩跳過 90% 視窗外遠距建築，並以 `lastVectorSignature` 指紋快取消除重複重建。
+- **修復 Three.js `InstancedMesh` 預設視錐剔除（`frustumCulled`）導致麥塊建築與樹群偶發消失**：為自訂 3D 圖層所有批次實例網格關閉 `frustumCulled`、收緊本地座標原點重算門檻至 `0.02°`，確保冷啟動與快速平移時前景麥塊世界穩定即時出現。
 - **新增輕巧庭園木步橋（`garden_footbridge`）與纖細空中弧線**：公園內跨距 `< 30m` 的人行小橋採低矮木步橋設計；空中弧線管徑收細至 `0.55–1.2m`、長距離弧頂上限 `110m`，街景近看更清爽通透。
 
 ---

@@ -102,14 +102,38 @@ export function extractParkSceneryFromVectorTiles({
       : focusBounds;
   }
 
-  const waterEntries = waterRings
-    .filter((r) => Array.isArray(r) && r.length >= 4)
-    .map((ring) => ({ ring, bbox: ringBbox(ring) }));
+  const isRingNearBounds = (ring) => {
+    if (!activeBounds || !Array.isArray(ring) || ring.length < 4) return true;
+    // 取首點與中點快速粗判，過濾數公里外毫無交集的多邊形（大幅降低大範圍瓦片 CPU 計算）
+    const p0 = ring[0];
+    const pMid = ring[ring.length >> 1];
+    const padLat = 0.012;
+    const padLng = 0.015;
+    const far0 =
+      p0[1] < activeBounds.south - padLat ||
+      p0[1] > activeBounds.north + padLat ||
+      p0[0] < activeBounds.west - padLng ||
+      p0[0] > activeBounds.east + padLng;
+    if (!far0) return true;
+    const farMid =
+      pMid[1] < activeBounds.south - padLat ||
+      pMid[1] > activeBounds.north + padLat ||
+      pMid[0] < activeBounds.west - padLng ||
+      pMid[0] > activeBounds.east + padLng;
+    return !farMid;
+  };
+
+  const waterEntries = [];
+  for (const r of waterRings) {
+    if (Array.isArray(r) && r.length >= 4 && isRingNearBounds(r)) {
+      waterEntries.push({ ring: r, bbox: ringBbox(r) });
+    }
+  }
 
   const greenZones = [];
   // 優先處理城市公園／庭園（兼六園、城址公園等），再處理外圍山林，避免遠處大森林耗盡樹群配額
   for (const ring of parkRings) {
-    if (Array.isArray(ring) && ring.length >= 4) {
+    if (Array.isArray(ring) && ring.length >= 4 && isRingNearBounds(ring)) {
       const bbox = ringBbox(ring);
       const midLat = (bbox.minLat + bbox.maxLat) / 2;
       const midLng = (bbox.minLng + bbox.maxLng) / 2;
@@ -118,7 +142,7 @@ export function extractParkSceneryFromVectorTiles({
     }
   }
   for (const ring of woodRings) {
-    if (Array.isArray(ring) && ring.length >= 4) {
+    if (Array.isArray(ring) && ring.length >= 4 && isRingNearBounds(ring)) {
       const bbox = ringBbox(ring);
       const midLat = (bbox.minLat + bbox.maxLat) / 2;
       const midLng = (bbox.minLng + bbox.maxLng) / 2;
