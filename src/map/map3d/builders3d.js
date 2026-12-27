@@ -42,13 +42,22 @@ export function buildBridgeMesh(feature, toLocalMeters, dark) {
   if (totalLen < 4) return group;
 
   const style = feature.bridgeStyle || (feature.isHistoricRed ? 'vermilion_arch' : 'modern_girder');
+  const isGardenFoot = style === 'garden_footbridge';
   const isSuspension = style === 'suspension' || feature.bridgeStructure === 'suspension';
   const isVermilion = style === 'vermilion_arch' || Boolean(feature.isHistoricRed);
-  const isWood = style === 'traditional_wood';
+  const isWood = style === 'traditional_wood' || isGardenFoot;
 
-  const deckW = Math.max(3.6, Math.min(18, feature.deckWidth || (isSuspension ? 4.8 : isVermilion ? 7.6 : 10)));
-  const baseClearance = isSuspension ? 4.4 : isVermilion ? 2.4 : 2.8;
-  const crownH = isSuspension ? 1.8 : isVermilion ? Math.min(3.8, Math.max(1.8, totalLen * 0.055)) : 1.1;
+  const deckW = isGardenFoot
+    ? Math.max(2.1, Math.min(3.4, feature.deckWidth || 2.5))
+    : Math.max(3.6, Math.min(18, feature.deckWidth || (isSuspension ? 4.8 : isVermilion ? 7.6 : 10)));
+  const baseClearance = isGardenFoot ? 0.35 : isSuspension ? 4.4 : isVermilion ? 2.4 : 2.8;
+  const crownH = isGardenFoot
+    ? Math.min(1.1, Math.max(0.45, totalLen * 0.04))
+    : isSuspension
+      ? 1.8
+      : isVermilion
+        ? Math.min(3.8, Math.max(1.8, totalLen * 0.055))
+        : 1.1;
 
   const deckTex = getArchitecturalTexture(isWood || isVermilion ? 'bridge_wood' : 'bridge_stone', { dark });
   const deckMat = makeMat(isWood ? '#C9A882' : isVermilion ? '#C5AD91' : '#CFCBC4', {
@@ -87,7 +96,7 @@ export function buildBridgeMesh(feature, toLocalMeters, dark) {
   });
 
   // 沿橋樑真實折線平滑取樣
-  const segCount = Math.min(28, Math.max(10, Math.round(totalLen / 5.5)));
+  const segCount = isGardenFoot ? Math.min(10, Math.max(5, Math.round(totalLen / 2.8))) : Math.min(28, Math.max(10, Math.round(totalLen / 5.5)));
   const sampled = [];
   for (let s = 0; s <= segCount; s++) {
     const t = s / segCount;
@@ -105,16 +114,18 @@ export function buildBridgeMesh(feature, toLocalMeters, dark) {
     sampled.push({ x, y: archY, z, t });
   }
 
-  // 兩端橋台（穩固紮根兩岸，絕不懸空）
-  [sampled[0], sampled[sampled.length - 1]].forEach((endPt, idx) => {
-    const neighbor = idx === 0 ? sampled[1] : sampled[sampled.length - 2];
-    const yaw = Math.atan2(-(neighbor.z - endPt.z), neighbor.x - endPt.x);
-    const abutH = endPt.y + 1.2;
-    const abut = new THREE.Mesh(new THREE.BoxGeometry(3.2, abutH, deckW * 1.18), stoneMat);
-    abut.position.set(endPt.x, abutH / 2 - 0.6, endPt.z);
-    abut.rotation.y = yaw;
-    group.add(abut);
-  });
+  // 兩端橋台（大型跨河橋採厚實石橋台，庭園小步橋不加厚重方塊避免突兀）
+  if (!isGardenFoot) {
+    [sampled[0], sampled[sampled.length - 1]].forEach((endPt, idx) => {
+      const neighbor = idx === 0 ? sampled[1] : sampled[sampled.length - 2];
+      const yaw = Math.atan2(-(neighbor.z - endPt.z), neighbor.x - endPt.x);
+      const abutH = endPt.y + 1.2;
+      const abut = new THREE.Mesh(new THREE.BoxGeometry(2.6, abutH, deckW * 1.12), stoneMat);
+      abut.position.set(endPt.x, abutH / 2 - 0.6, endPt.z);
+      abut.rotation.y = yaw;
+      group.add(abut);
+    });
+  }
 
   // 繪製橋面、側梁與雙側護欄（嚴格採用 rotation.order = 'YXZ' 杜絕任何側向傾斜！）
   for (let i = 0; i < sampled.length - 1; i++) {
@@ -134,16 +145,18 @@ export function buildBridgeMesh(feature, toLocalMeters, dark) {
     spanGroup.rotation.z = Math.atan2(dy, horiz);
 
     // 橋面主體
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(len + 0.25, 0.56, deckW), deckMat);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(len + 0.25, isGardenFoot ? 0.34 : 0.56, deckW), deckMat);
     spanGroup.add(deck);
 
-    // 橋底縱向大梁
-    const girder = new THREE.Mesh(
-      new THREE.BoxGeometry(len + 0.25, isVermilion ? 0.72 : 0.85, deckW * 0.9),
-      isSuspension ? steelMat : railMat
-    );
-    girder.position.y = -0.58;
-    spanGroup.add(girder);
+    // 橋底縱向大梁（庭園小步橋省略厚重鋼梁）
+    if (!isGardenFoot) {
+      const girder = new THREE.Mesh(
+        new THREE.BoxGeometry(len + 0.25, isVermilion ? 0.72 : 0.85, deckW * 0.9),
+        isSuspension ? steelMat : railMat
+      );
+      girder.position.y = -0.58;
+      spanGroup.add(girder);
+    }
 
     // 朱紅拱橋橋底弧形拱肋
     if (isVermilion) {
@@ -156,16 +169,19 @@ export function buildBridgeMesh(feature, toLocalMeters, dark) {
       });
     }
 
-    // 雙側護欄（上欄、中欄、細柱）
+    // 雙側護欄（上欄、中欄）
+    const railH = isGardenFoot ? 0.85 : 1.24;
     [-1, 1].forEach((side) => {
-      const zOff = side * (deckW / 2 - 0.2);
-      const topRail = new THREE.Mesh(new THREE.BoxGeometry(len + 0.22, 0.24, 0.26), railMat);
-      topRail.position.set(0, 1.24, zOff);
+      const zOff = side * (deckW / 2 - 0.18);
+      const topRail = new THREE.Mesh(new THREE.BoxGeometry(len + 0.2, isGardenFoot ? 0.16 : 0.24, isGardenFoot ? 0.16 : 0.26), railMat);
+      topRail.position.set(0, railH, zOff);
       spanGroup.add(topRail);
 
-      const midRail = new THREE.Mesh(new THREE.BoxGeometry(len + 0.2, 0.14, 0.18), railMat);
-      midRail.position.set(0, 0.68, zOff);
-      spanGroup.add(midRail);
+      if (!isGardenFoot) {
+        const midRail = new THREE.Mesh(new THREE.BoxGeometry(len + 0.2, 0.14, 0.18), railMat);
+        midRail.position.set(0, 0.68, zOff);
+        spanGroup.add(midRail);
+      }
     });
 
     group.add(spanGroup);
@@ -175,7 +191,7 @@ export function buildBridgeMesh(feature, toLocalMeters, dark) {
     const nx = Math.sin(yaw);
     const nz = Math.cos(yaw);
 
-    if (!isSuspension && i > 0 && i < sampled.length - 1 && i % 3 === 0) {
+    if (!isSuspension && !isGardenFoot && i > 0 && i < sampled.length - 1 && i % 3 === 0) {
       const pierH = a.y + 1.4;
       const pier = new THREE.Mesh(new THREE.BoxGeometry(1.4, pierH, deckW * 0.76), stoneMat);
       pier.position.set(a.x, a.y - pierH / 2 - 0.3, a.z);
@@ -185,17 +201,18 @@ export function buildBridgeMesh(feature, toLocalMeters, dark) {
 
     if (i % 2 === 0 || i === sampled.length - 2) {
       [-1, 1].forEach((side) => {
-        const px = a.x + nx * side * (deckW / 2 - 0.2);
-        const pz = a.z + nz * side * (deckW / 2 - 0.2);
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.5, 0.32), railMat);
-        post.position.set(px, a.y + 0.78, pz);
+        const px = a.x + nx * side * (deckW / 2 - 0.18);
+        const pz = a.z + nz * side * (deckW / 2 - 0.18);
+        const postH = isGardenFoot ? 1.0 : 1.5;
+        const post = new THREE.Mesh(new THREE.BoxGeometry(isGardenFoot ? 0.2 : 0.32, postH, isGardenFoot ? 0.2 : 0.32), railMat);
+        post.position.set(px, a.y + postH / 2, pz);
         group.add(post);
 
         if (isVermilion) {
           const giboshi = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 6), goldMat);
           giboshi.position.set(px, a.y + 1.65, pz);
           group.add(giboshi);
-        } else if (dark && i % 4 === 0) {
+        } else if (dark && !isGardenFoot && i % 4 === 0) {
           const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.22, 6, 6), lampGlowMat);
           lamp.position.set(px, a.y + 1.95, pz);
           group.add(lamp);
@@ -603,6 +620,24 @@ export function buildShrineMesh(feature, dark) {
   );
   frontTorii.position.set(0, 0.4, d * 0.96);
   group.add(frontTorii);
+
+  // 境內四周神木杉林元素（讓神社自帶參天古木氛圍）
+  const trunkMat = makeMat(dark ? '#4B392B' : '#6A4C36', { roughness: 0.9 });
+  const cedarMat = makeMat(dark ? '#235E42' : '#2E7047', { roughness: 0.82 });
+  [
+    [-w * 0.56, -d * 0.44, 1.1],
+    [w * 0.56, -d * 0.44, 1.0],
+    [-w * 0.58, d * 0.42, 0.92],
+    [w * 0.58, d * 0.42, 0.96],
+  ].forEach(([tx, tz, sc]) => {
+    const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.26 * sc, 0.42 * sc, 3.4 * sc, 6), trunkMat);
+    tr.position.set(tx, 1.7 * sc, tz);
+    const c1 = new THREE.Mesh(new THREE.ConeGeometry(2.3 * sc, 5.2 * sc, 7), cedarMat);
+    c1.position.set(tx, 4.8 * sc, tz);
+    const c2 = new THREE.Mesh(new THREE.ConeGeometry(1.7 * sc, 4.2 * sc, 7), cedarMat);
+    c2.position.set(tx, 7.2 * sc, tz);
+    group.add(tr, c1, c2);
+  });
 
   return group;
 }
@@ -1472,6 +1507,252 @@ export function buildTreesInstancedGroup(treeFeatures, toLocalMeters, dark) {
 }
 
 /**
+ * 19. 日式庭園水畔茶亭（如兼六園內橋亭、時雨亭：木造緣側柱廊＋溫潤和風瓦頂＋夜間暖窗）
+ */
+export function buildGardenPavilionMesh(feature, dark) {
+  const group = new THREE.Group();
+  const w = Math.max(7, Math.min(18, feature.width || 11));
+  const d = Math.max(6, Math.min(14, feature.depth || 8.5));
+  const h = Math.max(5.2, Math.min(9.5, feature.height || 6.6));
+
+  const stoneMat = makeMat('#7E848C', { map: getArchitecturalTexture('ishigaki', { dark }), roughness: 0.9 });
+  const woodMat = makeMat('#8B5B3A', { roughness: 0.74 });
+  const wallMat = makeMat('#F5EFE4', { map: getArchitecturalTexture('machiya', { dark }), roughness: 0.8 });
+  const roofMat = makeMat('#586472', { map: getArchitecturalTexture('kawara', { dark }), roughness: 0.62 });
+
+  const base = new THREE.Mesh(new THREE.BoxGeometry(w * 1.08, 0.9, d * 1.08), stoneMat);
+  base.position.y = 0.45;
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(w * 1.04, 0.42, d * 1.04), woodMat);
+  deck.position.y = 1.1;
+  const bodyH = h * 0.42;
+  const body = new THREE.Mesh(new THREE.BoxGeometry(w * 0.78, bodyH, d * 0.74), wallMat);
+  body.position.y = 1.3 + bodyH / 2;
+  const roofH = h * 0.46;
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(1, roofH, 4), roofMat);
+  roof.rotation.y = Math.PI / 4;
+  roof.scale.set(w * 0.88, 1, d * 0.88);
+  roof.position.y = 1.3 + bodyH + roofH * 0.45;
+
+  group.add(base, deck, body, roof);
+  return group;
+}
+
+/**
+ * 20. 公園立體綠樹、日式松杉、石燈籠、庭石、灌木與道路街燈批次 InstancedMesh 建構器（極少 Draw Calls 維持 60fps）
+ */
+export function buildParkSceneryInstancedGroup(scenery, toLocalMeters, dark) {
+  const group = new THREE.Group();
+  if (!scenery) return group;
+
+  const {
+    broadleafTrees = [],
+    conifers = [],
+    lanterns = [],
+    rocks = [],
+    shrubs = [],
+    streetlamps = [],
+  } = scenery;
+
+  const dummy = new THREE.Object3D();
+
+  // 1. 闊葉公園樹（多層柔和翠綠／橄欖綠／春葉綠，樹冠飽滿立體）
+  if (broadleafTrees.length > 0) {
+    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.44, 3.6, 6);
+    const crownGeo = new THREE.DodecahedronGeometry(3.2, 1);
+    const trunkMat = makeMat(dark ? '#4B3A2C' : '#6E4F38', { roughness: 0.9 });
+    const crownMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.78,
+      metalness: 0.02,
+      emissive: dark ? new THREE.Color('#0E3622') : new THREE.Color('#000000'),
+      emissiveIntensity: dark ? 0.34 : 0,
+    });
+
+    const n = broadleafTrees.length;
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
+    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, n);
+    const palette = dark
+      ? [new THREE.Color('#2F8358'), new THREE.Color('#3C9A69'), new THREE.Color('#276F4B')]
+      : [new THREE.Color('#479E4C'), new THREE.Color('#5DB358'), new THREE.Color('#358242')];
+
+    broadleafTrees.forEach((t, idx) => {
+      const pos = toLocalMeters(t.lat, t.lng, 0);
+      const s = t.scale || 1;
+      dummy.position.set(pos.x, 1.8 * s, pos.z);
+      dummy.scale.set(s, s, s);
+      dummy.rotation.set(0, (idx * 1.13) % (Math.PI * 2), 0);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(pos.x, 5.2 * s, pos.z);
+      dummy.scale.set(s * 1.08, s * 0.96, s * 1.08);
+      dummy.updateMatrix();
+      crowns.setMatrixAt(idx, dummy.matrix);
+      crowns.setColorAt(idx, palette[(t.tintIdx ?? idx) % palette.length]);
+    });
+
+    trunks.instanceMatrix.needsUpdate = true;
+    crowns.instanceMatrix.needsUpdate = true;
+    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+    group.add(trunks, crowns);
+  }
+
+  // 2. 日式松杉針葉樹（雙層圓錐樹冠：兼六園松林／神社杉木／合掌村山林）
+  if (conifers.length > 0) {
+    const trunkGeo = new THREE.CylinderGeometry(0.26, 0.42, 3.8, 6);
+    const lowerGeo = new THREE.ConeGeometry(2.65, 5.6, 7);
+    const upperGeo = new THREE.ConeGeometry(1.9, 4.5, 7);
+    const trunkMat = makeMat(dark ? '#463529' : '#634631', { roughness: 0.9 });
+    const pineMat = makeMat(dark ? '#1F6847' : '#2A6F45', {
+      roughness: 0.82,
+      emissive: dark ? '#0B2D1E' : '#000000',
+      emissiveIntensity: dark ? 0.32 : 0,
+    });
+
+    const n = conifers.length;
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
+    const lowers = new THREE.InstancedMesh(lowerGeo, pineMat, n);
+    const uppers = new THREE.InstancedMesh(upperGeo, pineMat, n);
+
+    conifers.forEach((t, idx) => {
+      const pos = toLocalMeters(t.lat, t.lng, 0);
+      const s = t.scale || 1;
+      dummy.rotation.set(0, (idx * 0.9) % (Math.PI * 2), 0);
+
+      dummy.position.set(pos.x, 1.9 * s, pos.z);
+      dummy.scale.set(s, s, s);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(pos.x, 5.1 * s, pos.z);
+      dummy.updateMatrix();
+      lowers.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(pos.x, 7.8 * s, pos.z);
+      dummy.updateMatrix();
+      uppers.setMatrixAt(idx, dummy.matrix);
+    });
+
+    trunks.instanceMatrix.needsUpdate = true;
+    lowers.instanceMatrix.needsUpdate = true;
+    uppers.instanceMatrix.needsUpdate = true;
+    group.add(trunks, lowers, uppers);
+  }
+
+  // 3. 日式庭園石燈籠（夜間自動點亮暖橘燈火）
+  if (lanterns.length > 0) {
+    const stoneMat = makeMat(dark ? '#89929E' : '#B5B0A4', { roughness: 0.86 });
+    const glowMat = makeMat('#FFE2A6', {
+      emissive: '#FFAE42',
+      emissiveIntensity: dark ? 1.75 : 0.22,
+      roughness: 0.25,
+    });
+    const postGeo = new THREE.CylinderGeometry(0.28, 0.42, 2.3, 6);
+    const boxGeo = new THREE.BoxGeometry(0.72, 0.72, 0.72);
+    const capGeo = new THREE.ConeGeometry(0.88, 0.62, 6);
+
+    const n = lanterns.length;
+    const posts = new THREE.InstancedMesh(postGeo, stoneMat, n);
+    const boxes = new THREE.InstancedMesh(boxGeo, glowMat, n);
+    const caps = new THREE.InstancedMesh(capGeo, stoneMat, n);
+
+    lanterns.forEach((l, idx) => {
+      const pos = toLocalMeters(l.lat, l.lng, 0);
+      const s = l.scale || 1;
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(s, s, s);
+
+      dummy.position.set(pos.x, 1.15 * s, pos.z);
+      dummy.updateMatrix();
+      posts.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(pos.x, 2.6 * s, pos.z);
+      dummy.updateMatrix();
+      boxes.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(pos.x, 3.22 * s, pos.z);
+      dummy.updateMatrix();
+      caps.setMatrixAt(idx, dummy.matrix);
+    });
+
+    posts.instanceMatrix.needsUpdate = true;
+    boxes.instanceMatrix.needsUpdate = true;
+    caps.instanceMatrix.needsUpdate = true;
+    group.add(posts, boxes, caps);
+  }
+
+  // 4. 庭園景石（庭石造景）
+  if (rocks.length > 0) {
+    const rockGeo = new THREE.DodecahedronGeometry(1.35, 0);
+    const rockMat = makeMat(dark ? '#6E7784' : '#949699', { roughness: 0.94 });
+    const mesh = new THREE.InstancedMesh(rockGeo, rockMat, rocks.length);
+    rocks.forEach((r, idx) => {
+      const pos = toLocalMeters(r.lat, r.lng, 0);
+      const s = r.scale || 1;
+      dummy.position.set(pos.x, 0.65 * s, pos.z);
+      dummy.rotation.set(0.15, r.rot || 0, 0.1);
+      dummy.scale.set(s * 1.3, s * 0.75, s * 1.05);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(idx, dummy.matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    group.add(mesh);
+  }
+
+  // 5. 修剪玉造り灌木叢
+  if (shrubs.length > 0) {
+    const shrubGeo = new THREE.SphereGeometry(1.7, 8, 6);
+    const shrubMat = makeMat(dark ? '#2B7A50' : '#4FA34E', { roughness: 0.85 });
+    const mesh = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubs.length);
+    shrubs.forEach((sh, idx) => {
+      const pos = toLocalMeters(sh.lat, sh.lng, 0);
+      const s = sh.scale || 1;
+      dummy.position.set(pos.x, 0.9 * s, pos.z);
+      dummy.rotation.set(0, idx * 0.5, 0);
+      dummy.scale.set(s * 1.25, s * 0.68, s * 1.1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(idx, dummy.matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    group.add(mesh);
+  }
+
+  // 6. 主要馬路街燈（夜間點亮溫馨街景路燈）
+  if (streetlamps.length > 0) {
+    const poleGeo = new THREE.CylinderGeometry(0.1, 0.14, 5.4, 5);
+    const bulbGeo = new THREE.SphereGeometry(0.32, 6, 6);
+    const poleMat = makeMat(dark ? '#5D6878' : '#6A727C', { roughness: 0.5, metalness: 0.45 });
+    const bulbMat = makeMat('#FFF0C8', {
+      emissive: '#FFC766',
+      emissiveIntensity: dark ? 1.8 : 0.1,
+      roughness: 0.2,
+    });
+    const n = streetlamps.length;
+    const poles = new THREE.InstancedMesh(poleGeo, poleMat, n);
+    const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, n);
+
+    streetlamps.forEach((sl, idx) => {
+      const pos = toLocalMeters(sl.lat, sl.lng, 0);
+      dummy.rotation.set(0, sl.yaw || 0, 0);
+      dummy.scale.set(1, 1, 1);
+
+      dummy.position.set(pos.x, 2.7, pos.z);
+      dummy.updateMatrix();
+      poles.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(pos.x, 5.55, pos.z);
+      dummy.updateMatrix();
+      bulbs.setMatrixAt(idx, dummy.matrix);
+    });
+    poles.instanceMatrix.needsUpdate = true;
+    bulbs.instanceMatrix.needsUpdate = true;
+    group.add(poles, bulbs);
+  }
+
+  return group;
+}
+
+/**
  * 統一模型分派入口
  */
 export function buildSemanticFeatureMesh(feat, toLocalMeters, dark) {
@@ -1530,6 +1811,9 @@ export function buildSemanticFeatureMesh(feat, toLocalMeters, dark) {
       break;
     case 'civic_dome':
       mesh = buildCivicDomeMesh(feat, dark);
+      break;
+    case 'garden_pavilion':
+      mesh = buildGardenPavilionMesh(feat, dark);
       break;
     default:
       return null;

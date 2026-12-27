@@ -36,11 +36,13 @@ const DAY_PALETTE = {
   wood: '#6BB361',
   grass: '#A3D891',
   water: '#4EA8EB',
+  waterOutline: '#328ED4',
   waterway: '#2F8FD6',
-  roadMajor: '#FFF8EE',
-  roadMinor: '#FFFFFF',
-  roadCasing: '#D9CBB8',
-  bridgeRoad: '#FBF4E7',
+  roadMajor: '#7A8390',
+  roadMinor: '#A5ACB6',
+  roadCasing: '#DDD4C6',
+  footpath: '#E2D6BE',
+  bridgeRoad: '#8D95A1',
   rail: '#9A8C7E',
   labelText: '#3A322A',
   labelHalo: 'rgba(255, 253, 249, 0.92)',
@@ -57,10 +59,12 @@ const NIGHT_PALETTE = {
   wood: '#18533B',
   grass: '#267554',
   water: '#154E8A',
+  waterOutline: '#2167AE',
   waterway: '#246CB3',
   roadMajor: '#3C4D66',
   roadMinor: '#2A3648',
   roadCasing: '#101620',
+  footpath: '#344457',
   bridgeRoad: '#495D7A',
   rail: '#53647D',
   labelText: '#E2EBF6',
@@ -171,13 +175,14 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
       };
     }
 
-    // 3. 水體（湖泊、水池、河川、海洋、護城河：強制清晰水藍）
+    // 3. 水體（湖泊、水池、河川、海洋、護城河：強制清晰水藍＋微細水岸邊線）
     if (type === 'fill' && (srcLayer === 'water' || matchesAny(id, ['water', 'lake', 'pond', 'ocean', 'river']))) {
       return {
         ...layer,
         paint: {
           ...(layer.paint || {}),
           'fill-color': palette.water,
+          'fill-outline-color': palette.waterOutline,
           'fill-opacity': 1,
         },
       };
@@ -204,7 +209,7 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
       };
     }
 
-    // 5. 道路與橋樑標示（夜間降眩光，橋樑維持清楚輪廓）
+    // 5. 道路、公園步道與橋樑（日夜皆整齊鋪設柏油路面；公園步道去白虛線改溫潤砂石小徑）
     if (type === 'line' && srcLayer === 'transportation') {
       if (matchesAny(id, ['rail', 'transit'])) {
         return {
@@ -212,6 +217,18 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
           paint: {
             ...(layer.paint || {}),
             'line-color': palette.rail,
+          },
+        };
+      }
+      if (matchesAny(id, ['path', 'footway', 'pedestrian', 'steps', 'track', 'cycleway'])) {
+        const cleanPaint = { ...(layer.paint || {}) };
+        delete cleanPaint['line-dasharray'];
+        return {
+          ...layer,
+          paint: {
+            ...cleanPaint,
+            'line-color': palette.footpath,
+            'line-opacity': dark ? 0.62 : 0.78,
           },
         };
       }
@@ -233,17 +250,15 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
           },
         };
       }
-      if (dark) {
-        return {
-          ...layer,
-          paint: {
-            ...(layer.paint || {}),
-            'line-color': matchesAny(id, ['motorway', 'trunk', 'primary', 'secondary'])
-              ? palette.roadMajor
-              : palette.roadMinor,
-          },
-        };
-      }
+      return {
+        ...layer,
+        paint: {
+          ...(layer.paint || {}),
+          'line-color': matchesAny(id, ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'])
+            ? palette.roadMajor
+            : palette.roadMinor,
+        },
+      };
     }
 
     // 6. 3D 建築物擠出圖層：還原真實建築 colour、支援 feature-state 隱藏已替換古蹟與 osm_id 遮罩

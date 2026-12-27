@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   buildHistoricRoofOverlay,
+  buildParkSceneryInstancedGroup,
   buildSemanticFeatureMesh,
   buildTreesInstancedGroup,
 } from './builders3d.js';
@@ -17,8 +18,8 @@ export function computeAerialArcSpec(startMeters, endMeters, options = {}) {
   const startY = Number.isFinite(options.startHeightMeters) ? options.startHeightMeters : 18;
   const endY = Number.isFinite(options.endHeightMeters) ? options.endHeightMeters : 18;
 
-  // 優雅柔和的空中弧度：短距離平穩越過屋頂，長距離也不形成巨牆遮擋畫面
-  const dynamicLift = Math.min(220, Math.max(22, horizontalDist * 0.16));
+  // 優雅柔和的空中弧度：短距離平穩越過屋頂，長距離也不在街景上方形成遮擋巨帶
+  const dynamicLift = Math.min(110, Math.max(18, horizontalDist * 0.14));
 
   const p0 = { x: startMeters.x, y: startY, z: startMeters.z };
   const p1 = {
@@ -130,9 +131,11 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
   let isDark = Boolean(dark);
   let landmarksGroup = null;
   let historicRoofsGroup = null;
+  let sceneryGroup = null;
   let arcsGroup = null;
   let currentFeatures = [];
   let currentHistoricFootprints = [];
+  let currentSceneryData = null;
   let currentRouteSegments = [];
   let animatedArcItems = [];
   let isDisposed = false;
@@ -213,6 +216,20 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
     map?.triggerRepaint?.();
   }
 
+  function rebuildScenery() {
+    if (!scene) return;
+    if (sceneryGroup) {
+      scene.remove(sceneryGroup);
+      disposeObject3D(sceneryGroup);
+      sceneryGroup = null;
+    }
+    if (currentSceneryData) {
+      sceneryGroup = buildParkSceneryInstancedGroup(currentSceneryData, toLocalMeters, isDark);
+      scene.add(sceneryGroup);
+    }
+    map?.triggerRepaint?.();
+  }
+
   function rebuildRouteArcs() {
     if (!scene) return;
     if (arcsGroup) {
@@ -248,24 +265,24 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
         baseColor.offsetHSL(0, 0.08, 0.14);
       }
       const isActive = seg.isActive !== false;
-      const arcOpacity = isActive ? 0.92 : 0.48;
+      const arcOpacity = isActive ? 0.9 : 0.44;
 
-      // 精巧纖細光軌管徑（嚴格限制上限 2.1m，徹底告別粗重色帶遮蔽建築）
-      const tubeRadius = Math.min(2.1, Math.max(0.85, spec.horizontalDist * 0.0014)) * (isActive ? 1.0 : 0.78);
+      // 輕盈纖細光軌管徑（嚴格限制上限 1.2m，街景近看也不遮蔽天空與庭園）
+      const tubeRadius = Math.min(1.2, Math.max(0.55, spec.horizontalDist * 0.0009)) * (isActive ? 1.0 : 0.78);
 
       // 1. 細膩地面投影虛跡
       const groundPts = [];
       for (let i = 0; i <= 24; i++) {
         const pt = curve.getPointAt(i / 24);
-        groundPts.push(new THREE.Vector3(pt.x, 1.2, pt.z));
+        groundPts.push(new THREE.Vector3(pt.x, 1.0, pt.z));
       }
       const groundCurve = new THREE.CatmullRomCurve3(groundPts);
       const groundTube = new THREE.Mesh(
-        new THREE.TubeGeometry(groundCurve, 28, Math.max(0.45, tubeRadius * 0.45), 6, false),
+        new THREE.TubeGeometry(groundCurve, 28, Math.max(0.35, tubeRadius * 0.45), 6, false),
         new THREE.MeshBasicMaterial({
           color: baseColor,
           transparent: true,
-          opacity: isActive ? (isDark ? 0.24 : 0.18) : 0.1,
+          opacity: isActive ? (isDark ? 0.2 : 0.14) : 0.08,
           depthWrite: false,
         })
       );
@@ -284,19 +301,19 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       });
       arcsGroup.add(new THREE.Mesh(tubeGeo, tubeMat));
 
-      // 柔光外暈（克制精緻比例）
-      const haloGeo = new THREE.TubeGeometry(curve, 44, tubeRadius * 1.65, 8, false);
+      // 柔光外暈（克制精緻比例，避免長距離變成寬大霧帶）
+      const haloGeo = new THREE.TubeGeometry(curve, 44, tubeRadius * 1.32, 8, false);
       const haloMat = new THREE.MeshBasicMaterial({
         color: baseColor,
         transparent: true,
-        opacity: isActive ? (isDark ? 0.18 : 0.12) : 0.05,
+        opacity: isActive ? (isDark ? 0.13 : 0.09) : 0.04,
         depthWrite: false,
       });
       arcsGroup.add(new THREE.Mesh(haloGeo, haloMat));
 
-      // 3. 沿切線方向前進的俐落流線箭頭（上限 5.2m，精準指示行進方向）
+      // 3. 沿切線方向前進的俐落流線箭頭（上限 3.6m，精準指示行進方向）
       const arrowCount = Math.min(6, Math.max(3, Math.round(spec.horizontalDist / 320) + 2));
-      const arrowScale = Math.min(5.2, Math.max(2.6, tubeRadius * 2.45));
+      const arrowScale = Math.min(3.6, Math.max(2.1, tubeRadius * 2.7));
       const arrowGeo = new THREE.ConeGeometry(arrowScale * 0.42, arrowScale * 1.45, 4);
       const arrows = [];
 
@@ -325,7 +342,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       let pulseOrb = null;
       if (!reducedMotion && isActive) {
         pulseOrb = new THREE.Mesh(
-          new THREE.SphereGeometry(tubeRadius * 1.45, 10, 10),
+          new THREE.SphereGeometry(tubeRadius * 1.35, 10, 10),
           new THREE.MeshBasicMaterial({
             color: '#FFFDF7',
             transparent: true,
@@ -436,6 +453,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
 
       rebuildLandmarks();
       rebuildHistoricRoofs();
+      rebuildScenery();
       rebuildRouteArcs();
       scheduleNextAnimFrame();
     },
@@ -465,7 +483,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
     onRemove() {
       isDisposed = true;
       stopAnimLoop();
-      [landmarksGroup, historicRoofsGroup, arcsGroup].forEach((g) => {
+      [landmarksGroup, historicRoofsGroup, sceneryGroup, arcsGroup].forEach((g) => {
         if (g) {
           scene?.remove(g);
           disposeObject3D(g);
@@ -473,6 +491,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       });
       landmarksGroup = null;
       historicRoofsGroup = null;
+      sceneryGroup = null;
       arcsGroup = null;
       animatedArcItems = [];
       renderer = null;
@@ -491,6 +510,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       rebuildOrigin(lng, lat);
       rebuildLandmarks();
       rebuildHistoricRoofs();
+      rebuildScenery();
       rebuildRouteArcs();
       scheduleNextAnimFrame();
     },
@@ -499,6 +519,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       applyLightingTheme();
       rebuildLandmarks();
       rebuildHistoricRoofs();
+      rebuildScenery();
       rebuildRouteArcs();
       scheduleNextAnimFrame();
     },
@@ -510,6 +531,10 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       currentHistoricFootprints = Array.isArray(footprints) ? footprints : [];
       rebuildHistoricRoofs();
     },
+    setSceneryData(data) {
+      currentSceneryData = data || null;
+      rebuildScenery();
+    },
     setRouteSegments(segments) {
       currentRouteSegments = Array.isArray(segments) ? segments : [];
       rebuildRouteArcs();
@@ -518,7 +543,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
     dispose() {
       isDisposed = true;
       stopAnimLoop();
-      [landmarksGroup, historicRoofsGroup, arcsGroup].forEach((g) => {
+      [landmarksGroup, historicRoofsGroup, sceneryGroup, arcsGroup].forEach((g) => {
         if (g && scene) {
           scene.remove(g);
           disposeObject3D(g);
@@ -526,6 +551,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       });
       landmarksGroup = null;
       historicRoofsGroup = null;
+      sceneryGroup = null;
       arcsGroup = null;
       animatedArcItems = [];
     },

@@ -170,6 +170,12 @@ import {
   REGIONAL_PACKS,
 } from '../src/map/map3d/regions/index.js';
 import { extractBasemapPoiFromFeature } from '../src/map/map3d/poi3d.js';
+import {
+  extractParkSceneryFromVectorTiles,
+  extractRoadStreetlampsFromVectorTiles,
+  extractSemanticPoisFromVectorTiles,
+  pointInRing,
+} from '../src/map/map3d/scenery3d.js';
 
 test('computeAerialArcSpec produces elevated sky apex, bounded height on long hops, and accurate origin->destination unit tangent', () => {
   const spec = computeAerialArcSpec({ x: 0, y: 0, z: 0 }, { x: 400, y: 0, z: 300 });
@@ -178,9 +184,9 @@ test('computeAerialArcSpec produces elevated sky apex, bounded height on long ho
   assert.ok(Math.abs(spec.directionUnit.x - 0.8) < 1e-6);
   assert.ok(Math.abs(spec.directionUnit.z - 0.6) < 1e-6);
 
-  // 50km 跨城巴士路線（如金澤→白川鄉）弧頂高度應保持優雅不破屏
+  // 50km 跨城巴士路線（如金澤→白川鄉）弧頂高度應保持優雅纖細不破屏
   const longHop = computeAerialArcSpec({ x: 0, y: 0, z: 0 }, { x: 50000, y: 0, z: 0 });
-  assert.ok(longHop.apexHeightMeters <= 250, `長距弧線高度應克制於 250m 內，實得 ${longHop.apexHeightMeters}`);
+  assert.ok(longHop.apexHeightMeters <= 120, `長距弧線高度應克制於 120m 內，實得 ${longHop.apexHeightMeters}`);
 });
 
 test('regional 3D packs lazy-load strictly intersecting regions across all 9 target cities', async () => {
@@ -203,7 +209,7 @@ test('regional 3D packs lazy-load strictly intersecting regions across all 9 tar
   const hie = findCuratedLandmarkNear(36.1328, 137.2611, shirakawaRes.landmarks, 30);
   assert.equal(hie?.kind, 'shrine');
 
-  // 2. 金澤＆富山
+  // 2. 金澤＆富山（含兼六園時雨亭／內橋亭茶屋與金澤神社）
   const kanazawaRes = await loadRegionalPacksForViewport({
     south: 36.55,
     west: 136.64,
@@ -212,6 +218,8 @@ test('regional 3D packs lazy-load strictly intersecting regions across all 9 tar
   });
   assert.deepEqual(kanazawaRes.loadedRegionIds, ['kanazawa-toyama']);
   assert.ok(kanazawaRes.landmarks.some((l) => l.kind === 'tsuzumi_mon'));
+  assert.ok(kanazawaRes.landmarks.some((l) => l.kind === 'garden_pavilion'));
+  assert.ok(kanazawaRes.landmarks.some((l) => l.id === 'kanazawa-jinja' && l.kind === 'shrine'));
   assert.ok(kanazawaRes.landmarks.some((l) => l.id === 'toyama-castle'));
 
   // 3. 岐阜＆豐橋
@@ -266,4 +274,92 @@ test('extractBasemapPoiFromFeature resolves localized names and Traditional Chin
   assert.equal(poi.subtitle, 'Shirakawa Hachiman Shrine');
   assert.equal(poi.lat, 36.2547);
   assert.equal(poi.lng, 136.9073);
+});
+
+test('scenery3d populates park trees/lanterns/rocks while strictly avoiding ponds and buildings', () => {
+  const parkRing = [
+    [136.660, 36.560],
+    [136.664, 36.560],
+    [136.664, 36.564],
+    [136.660, 36.564],
+    [136.660, 36.560],
+  ];
+  const pondRing = [
+    [136.6615, 36.5615],
+    [136.6625, 36.5615],
+    [136.6625, 36.5625],
+    [136.6615, 36.5625],
+    [136.6615, 36.5615],
+  ];
+  assert.equal(pointInRing(136.662, 36.562, parkRing), true);
+  assert.equal(pointInRing(136.670, 36.570, parkRing), false);
+
+  const scenery = extractParkSceneryFromVectorTiles({
+    parkRings: [parkRing],
+    waterRings: [pondRing],
+    buildingCenters: [{ lat: 36.5632, lng: 136.6632, radius: 18 }],
+  });
+
+  assert.ok(scenery.broadleafTrees.length + scenery.conifers.length >= 25, '公園應自動佈滿立體闊葉與松杉樹群');
+  assert.ok(scenery.lanterns.length >= 2, '水池岸邊與庭園應自動點綴日式石燈籠');
+  assert.ok(scenery.rocks.length + scenery.shrubs.length >= 4, '公園應自動配置庭石與灌木造景');
+
+  for (const t of [...scenery.broadleafTrees, ...scenery.conifers]) {
+    assert.equal(pointInRing(t.lng, t.lat, pondRing), false, '樹木不應長在池塘水面上');
+  }
+});
+
+test('scenery3d places roadside streetlamps and auto-generates semantic kits for uncurated POIs', () => {
+  const lamps = extractRoadStreetlampsFromVectorTiles([
+    [
+      [136.658, 36.560],
+      [136.662, 36.560],
+    ],
+  ]);
+  assert.ok(lamps.length >= 4, '主要道路應沿線配置 3D 街燈');
+
+  const autoPois = extractSemanticPoisFromVectorTiles(
+    [
+      {
+        geometry: { type: 'Point', coordinates: [136.6602, 36.5603] },
+        properties: { 'name:ja': '石浦神社', class: 'place_of_worship' },
+      },
+      {
+        geometry: { type: 'Point', coordinates: [136.6635, 36.5628] },
+        properties: { 'name:ja': '夕顔亭', class: 'historic' },
+      },
+      {
+        geometry: { type: 'Point', coordinates: [136.6634, 36.5608] },
+        properties: { 'name:ja': '金澤神社', class: 'place_of_worship' },
+      },
+    ],
+    [{ lat: 36.5608, lng: 136.6634, name: '金澤神社' }]
+  );
+
+  assert.equal(autoPois.length, 2, '已手雕的金澤神社應被去重，僅自動補齊石浦神社與夕顔亭');
+  assert.equal(autoPois[0].kind, 'shrine');
+  assert.equal(autoPois[1].kind, 'garden_pavilion');
+});
+
+test('buildSemantic3DStyle styles paved asphalt roads and removes white dashes from park footpaths', () => {
+  const mockStyle = {
+    version: 8,
+    sources: { openmaptiles: { type: 'vector' } },
+    layers: [
+      { id: 'road_primary', type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', paint: {} },
+      {
+        id: 'road_path_pedestrian',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        paint: { 'line-color': '#ffffff', 'line-dasharray': [2, 2] },
+      },
+    ],
+  };
+  const day = buildSemantic3DStyle(mockStyle, { dark: false });
+  const primary = day.layers.find((l) => l.id === 'road_primary');
+  const footpath = day.layers.find((l) => l.id === 'road_path_pedestrian');
+  assert.equal(primary.paint['line-color'], '#7A8390');
+  assert.equal(footpath.paint['line-color'], '#E2D6BE');
+  assert.equal(footpath.paint['line-dasharray'], undefined, '公園步道不應殘留雜亂白虛線');
 });
