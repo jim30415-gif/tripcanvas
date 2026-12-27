@@ -25,6 +25,7 @@ export const INTERACTIVE_MAP_TARGET_SELECTOR = [
   '.pin3d-medallion-hit',
   '.pin3d-child-card',
   '.route3d-apex-pill',
+  '.poi3d-card',
   '#map-3d-controls',
   '.maplibregl-ctrl',
   '.child-spot-card',

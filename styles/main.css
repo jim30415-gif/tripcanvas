@@ -2038,6 +2038,139 @@ html.dark .route3d-apex-pill {
   }
 }
 
+/* ---------- 3D 底圖 POI 與精雕地標點擊互動資訊卡 ---------- */
+.poi3d-card-anchor {
+  pointer-events: none;
+  z-index: 80;
+}
+
+.poi3d-card {
+  pointer-events: auto;
+  min-width: 210px;
+  max-width: 268px;
+  padding: 11px 13px 12px;
+  margin-bottom: 14px;
+  border-radius: 18px;
+  background: rgba(255, 253, 249, 0.96);
+  border: 1.5px solid rgba(214, 198, 178, 0.95);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 18px 34px -10px rgba(42, 31, 22, 0.36);
+  color: #3A2F26;
+  animation: poi3dPopIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+html.dark .poi3d-card {
+  background: rgba(22, 29, 41, 0.96);
+  border-color: rgba(114, 146, 194, 0.42);
+  box-shadow: 0 20px 38px -10px rgba(0, 0, 0, 0.72);
+  color: #EEF4FC;
+}
+
+.poi3d-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.poi3d-card-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: rgba(154, 123, 92, 0.16);
+  color: #7D5E41;
+}
+html.dark .poi3d-card-badge {
+  background: rgba(95, 149, 230, 0.22);
+  color: #9CC2FB;
+}
+
+.poi3d-card-close {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #8A7A6B;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .poi3d-card-close:hover {
+    background: rgba(154, 123, 92, 0.14);
+    color: #3A2F26;
+  }
+  html.dark .poi3d-card-close:hover {
+    background: rgba(138, 180, 248, 0.16);
+    color: #FFFFFF;
+  }
+}
+
+.poi3d-card-title {
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.poi3d-card-sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #7D6D5E;
+}
+html.dark .poi3d-card-sub {
+  color: #A2B3C8;
+}
+
+.poi3d-card-actions {
+  margin-top: 10px;
+}
+
+.poi3d-card-add-btn {
+  width: 100%;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #9A7B5C 0%, #6B513A 100%);
+  color: #FFFDF9;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 6px 14px -4px rgba(107, 81, 58, 0.45);
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+.poi3d-card-add-btn:active {
+  transform: scale(0.97);
+}
+@media (hover: hover) and (pointer: fine) {
+  .poi3d-card-add-btn:hover {
+    filter: brightness(1.06);
+  }
+}
+html.dark .poi3d-card-add-btn {
+  background: linear-gradient(135deg, #4E8EF0 0%, #2F68C4 100%);
+  box-shadow: 0 6px 16px -4px rgba(78, 142, 240, 0.45);
+}
+
+@keyframes poi3dPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+
 
 
 

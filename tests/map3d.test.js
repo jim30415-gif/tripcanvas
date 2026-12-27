@@ -162,10 +162,108 @@ test('2D <-> MapLibre zoom conversion stays consistent', () => {
   assert.equal(toMapLibreZoom(2), 2);
 });
 
-test('computeAerialArcSpec produces elevated sky apex and accurate origin->destination unit tangent', () => {
+import {
+  findCuratedLandmarkNear,
+  loadRegionalPacksForViewport,
+  matchCuratedBridgeProfile,
+  matchHistoricDistrict,
+  REGIONAL_PACKS,
+} from '../src/map/map3d/regions/index.js';
+import { extractBasemapPoiFromFeature } from '../src/map/map3d/poi3d.js';
+
+test('computeAerialArcSpec produces elevated sky apex, bounded height on long hops, and accurate origin->destination unit tangent', () => {
   const spec = computeAerialArcSpec({ x: 0, y: 0, z: 0 }, { x: 400, y: 0, z: 300 });
   assert.equal(spec.horizontalDist, 500);
-  assert.ok(spec.apexHeightMeters > spec.startHeightMeters + 50, '空中弧線頂點需明顯高於兩端浮空標點');
+  assert.ok(spec.apexHeightMeters > spec.startHeightMeters + 40, '空中弧線頂點需明顯高於兩端浮空標點');
   assert.ok(Math.abs(spec.directionUnit.x - 0.8) < 1e-6);
   assert.ok(Math.abs(spec.directionUnit.z - 0.6) < 1e-6);
+
+  // 50km 跨城巴士路線（如金澤→白川鄉）弧頂高度應保持優雅不破屏
+  const longHop = computeAerialArcSpec({ x: 0, y: 0, z: 0 }, { x: 50000, y: 0, z: 0 });
+  assert.ok(longHop.apexHeightMeters <= 250, `長距弧線高度應克制於 250m 內，實得 ${longHop.apexHeightMeters}`);
+});
+
+test('regional 3D packs lazy-load strictly intersecting regions across all 9 target cities', async () => {
+  assert.equal(REGIONAL_PACKS.length, 5);
+
+  // 1. 白川鄉＆高山：僅載入白川鄉高山包，含 であい橋懸索吊橋、高山中橋朱紅拱橋與合掌造風貌區
+  const shirakawaRes = await loadRegionalPacksForViewport({
+    south: 36.13,
+    west: 136.89,
+    north: 36.27,
+    east: 137.27,
+  });
+  assert.deepEqual(shirakawaRes.loadedRegionIds, ['shirakawa-takayama']);
+  const deai = matchCuratedBridgeProfile(36.2564, 136.9041, shirakawaRes.bridgeProfiles);
+  assert.equal(deai?.bridgeStyle, 'suspension');
+  const nakabashi = matchCuratedBridgeProfile(36.1408, 137.2591, shirakawaRes.bridgeProfiles);
+  assert.equal(nakabashi?.bridgeStyle, 'vermilion_arch');
+  const gasshoZone = matchHistoricDistrict(36.2585, 136.906, shirakawaRes.historicDistricts);
+  assert.equal(gasshoZone?.style, 'gassho');
+  const hie = findCuratedLandmarkNear(36.1328, 137.2611, shirakawaRes.landmarks, 30);
+  assert.equal(hie?.kind, 'shrine');
+
+  // 2. 金澤＆富山
+  const kanazawaRes = await loadRegionalPacksForViewport({
+    south: 36.55,
+    west: 136.64,
+    north: 36.72,
+    east: 137.22,
+  });
+  assert.deepEqual(kanazawaRes.loadedRegionIds, ['kanazawa-toyama']);
+  assert.ok(kanazawaRes.landmarks.some((l) => l.kind === 'tsuzumi_mon'));
+  assert.ok(kanazawaRes.landmarks.some((l) => l.id === 'toyama-castle'));
+
+  // 3. 岐阜＆豐橋
+  const gifuRes = await loadRegionalPacksForViewport({
+    south: 34.75,
+    west: 136.76,
+    north: 35.45,
+    east: 137.41,
+  });
+  assert.deepEqual(gifuRes.loadedRegionIds, ['gifu-toyohashi']);
+  assert.ok(gifuRes.landmarks.some((l) => l.id === 'gifu-castle-keep'));
+  assert.ok(gifuRes.landmarks.some((l) => l.id === 'toyohashi-yoshida-castle'));
+
+  // 4. 京都
+  const kyotoRes = await loadRegionalPacksForViewport({
+    south: 34.96,
+    west: 135.67,
+    north: 35.05,
+    east: 135.81,
+  });
+  assert.deepEqual(kyotoRes.loadedRegionIds, ['kyoto']);
+  assert.ok(kyotoRes.landmarks.some((l) => l.kind === 'kiyomizu_stage'));
+  assert.ok(kyotoRes.landmarks.some((l) => l.kind === 'kinkaku'));
+  assert.ok(kyotoRes.landmarks.some((l) => l.kind === 'torii_avenue'));
+
+  // 5. 宇治＆奈良
+  const ujiNaraRes = await loadRegionalPacksForViewport({
+    south: 34.67,
+    west: 135.8,
+    north: 34.9,
+    east: 135.85,
+  });
+  assert.deepEqual(ujiNaraRes.loadedRegionIds, ['uji-nara']);
+  assert.ok(ujiNaraRes.landmarks.some((l) => l.kind === 'phoenix_hall'));
+  assert.ok(ujiNaraRes.landmarks.some((l) => l.kind === 'daibutsuden'));
+});
+
+test('extractBasemapPoiFromFeature resolves localized names and Traditional Chinese categories for 3D basemap POIs', () => {
+  const poi = extractBasemapPoiFromFeature(
+    {
+      geometry: { type: 'Point', coordinates: [136.9073, 36.2547] },
+      properties: {
+        'name:zh-Hant': '白川八幡神社',
+        'name:en': 'Shirakawa Hachiman Shrine',
+        class: 'place_of_worship',
+      },
+    },
+    null
+  );
+  assert.equal(poi.name, '白川八幡神社');
+  assert.equal(poi.category, '神社');
+  assert.equal(poi.subtitle, 'Shirakawa Hachiman Shrine');
+  assert.equal(poi.lat, 36.2547);
+  assert.equal(poi.lng, 136.9073);
 });

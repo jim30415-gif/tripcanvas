@@ -246,7 +246,7 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
       }
     }
 
-    // 6. 3D 建築物擠出圖層：還原真實建築 colour、遮蔽已替換語意古蹟的 osm_id
+    // 6. 3D 建築物擠出圖層：還原真實建築 colour、支援 feature-state 隱藏已替換古蹟與 osm_id 遮罩
     if (type === 'fill-extrusion' && (srcLayer === 'building' || matchesAny(id, ['building']))) {
       hasBuilding3dLayer = true;
       return {
@@ -257,9 +257,19 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
         paint: {
           ...(layer.paint || {}),
           'fill-extrusion-color': buildBuildingColorExpression(palette),
-          'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 9],
-          'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-          'fill-extrusion-opacity': dark ? 0.9 : 0.92,
+          'fill-extrusion-height': [
+            'case',
+            ['boolean', ['feature-state', 'hidden3d'], false],
+            0,
+            ['coalesce', ['get', 'render_height'], 8],
+          ],
+          'fill-extrusion-base': [
+            'case',
+            ['boolean', ['feature-state', 'hidden3d'], false],
+            0,
+            ['coalesce', ['get', 'render_min_height'], 0],
+          ],
+          'fill-extrusion-opacity': dark ? 0.88 : 0.92,
           'fill-extrusion-vertical-gradient': true,
         },
       };
@@ -305,9 +315,19 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
       filter: buildBuildingFilter(excludedOsmIds),
       paint: {
         'fill-extrusion-color': buildBuildingColorExpression(palette),
-        'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 9],
-        'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-        'fill-extrusion-opacity': dark ? 0.9 : 0.92,
+        'fill-extrusion-height': [
+          'case',
+          ['boolean', ['feature-state', 'hidden3d'], false],
+          0,
+          ['coalesce', ['get', 'render_height'], 8],
+        ],
+        'fill-extrusion-base': [
+          'case',
+          ['boolean', ['feature-state', 'hidden3d'], false],
+          0,
+          ['coalesce', ['get', 'render_min_height'], 0],
+        ],
+        'fill-extrusion-opacity': dark ? 0.88 : 0.92,
         'fill-extrusion-vertical-gradient': true,
       },
     };

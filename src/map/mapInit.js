@@ -684,8 +684,8 @@ function attachResizeObserver() {
  * - 若已設定 GOOGLE_MAPS_JS_API_KEY（或 VITE_GOOGLE_MAPS_API_KEY），優先啟用官方 Google Maps JS SDK（原生底圖圖示點擊取 placeId）
  * - 否則或載入／驗證失敗時，動態延遲載入 Leaflet 無縫降級
  */
-export async function initMap({ onMapClick, onMapRightClick, onBasemapPoiClick, onEngineChanged } = {}) {
-  mapCallbacks = { onMapClick, onMapRightClick, onBasemapPoiClick, onEngineChanged };
+export async function initMap({ onMapClick, onMapRightClick, onBasemapPoiClick, onAddBasemapPoi3D, onEngineChanged } = {}) {
+  mapCallbacks = { onMapClick, onMapRightClick, onBasemapPoiClick, onAddBasemapPoi3D, onEngineChanged };
 
   const jsKey = await resolveGoogleMapsJsKey();
   if (jsKey) {
@@ -1173,6 +1173,7 @@ export async function set3DMode(enabled, tripSyncPayload = null) {
           callbacks: {
             onMapClick: (lat, lng) => mapCallbacks.onMapClick?.(lat, lng),
             onMapRightClick: (lat, lng) => mapCallbacks.onMapRightClick?.(lat, lng),
+            onAddBasemapPoi: (lat, lng, name) => mapCallbacks.onAddBasemapPoi3D?.(lat, lng, name),
           },
         });
       } else {

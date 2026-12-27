@@ -1372,6 +1372,10 @@ async function boot() {
       onBasemapPoiClick: (poi) => {
         void handleBasemapPoiClick(poi);
       },
+      onAddBasemapPoi3D: (lat, lng, name) => {
+        if (consumeChildSpotMapPick(lat, lng)) return;
+        addPinAtCoordinate(lat, lng, name || '');
+      },
       onEngineChanged: (_nextEngine, reason) => {
         renderMapLayers();
         setTimeout(() => fitMapToVisiblePins(true), 240);
