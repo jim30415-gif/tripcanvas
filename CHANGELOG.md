@@ -15,6 +15,11 @@
   - **自動 POI 語意元素補齊**：自動掃描視口內任一 OpenFreeMap `poi` 標籤，為尚未單獨手雕的神社、鳥居、寺廟、佛塔與庭園茶屋自動補上專屬 3D 元素套件；同步於金澤區域包新增「兼六園・時雨亭」、「兼六園・內橋亭（霞ヶ池畔）」與「金澤神社」。
 
 ### 🔧 優化與修復
+- **手機端 3D 視覺精細度與極致流暢度優化（[textures3d.js](src/map/map3d/textures3d.js)、[voxelCity3d.js](src/map/map3d/voxelCity3d.js)、[threeLayer3d.js](src/map/map3d/threeLayer3d.js)、[engine3d.js](src/map/map3d/engine3d.js)、[style3d.js](src/map/map3d/style3d.js)、[styles/main.css](styles/main.css)）**：
+  - **消除手機待機 GPU 耗電與觸控掉幀**：手機／觸控端停用背景連續 `setTimeout` 弧線重繪計時器（保留俐落發光空中弧線與靜態指向箭頭，實現 `0%` 待機 GPU 負載）；停用 3D 懸停標點 `40+` 層無限 CSS 漂浮／旋轉／脈衝動畫，大幅釋放手機瀏覽器合成層頻寬；行動端 WebGL `pixelRatio` 調優至 `1.0`（像素著色量減省 `36%`）並將俯仰角上限收斂至 `56°`（三段切換 `34° / 46° / 56°`），直螢幕遠方向量瓦片量減半。
+  - **修復矮房窗格壓扁拉糊與夜間屋頂過暗**：將建築立面貼圖分為「2 層矮房（`h <= 10.5m`）」與「4 層高樓」兩組 `NearestFilter` 雙向銳利像素紋理，矮房窗戶不再被壓扁拉糊；三層麥塊階梯斜屋頂改用明亮中性瓦片底圖（`voxel_roof_tile_neutral`）搭配月光藍灰／暖木色著色，徹底解決夜間貼圖與實例色相乘變全黑的問題；傾斜視角下自動前移體素建築搜尋中心約 `70m` 填滿手機直螢幕前景。
+  - **移除車站月台／廣場亮白斜條斑馬紋**：將 OpenFreeMap Liberty 的 `road_area_pattern`（`pedestrian_polygon`）改為柔和實色鋪面並隱藏粗重 `*_rail_hatching` 斜線層，車站月台與古街廣場夜間觀感更純淨。
+  - **手機直螢幕 3D HUD 與懸停標點精巧化**：縮減手機 3D 標點圓盤（`42px`）、光柱（`36px`）與軌道光環比例，多標點同框更通透不互相遮擋；拉開左上角天數膠囊與右上角 `2D` 鈕間距避免重疊，並將 MapLibre 授權資訊柔化收於左下角清單鈕上方。
 - **3D 麥塊模式深度效能優化（大幅降低卡頓與手機發燙）**：
   - **GPU Draw Calls 由 `180+` 壓縮至約 `16` 次**：[voxelCity3d.js](src/map/map3d/voxelCity3d.js) 與 [builders3d.js](src/map/map3d/builders3d.js) 全面改用靜態共享幾何體（`SHARED_UNIT_BOX`／`SHARED_UNIT_PLANE`）、合併樹幹／樹冠／階梯屋頂／石燈籠／路燈為單一批次 `InstancedMesh`，並由昂貴 PBR `MeshStandardMaterial` 換成輕量 `MeshLambertMaterial`（貼圖 `anisotropy = 1`），徹底移除主執行緒 `ExtrudeGeometry` 三角化停頓。
   - **互動期間零卡頓與背景重繪降載**：拖曳／縮放（`movestart`～`moveend`）期間暫停 3D 重建與空中弧線計時器，靜止時弧線重繪由每 `33ms` 降載為 `85ms`（桌機）／`130ms`（行動端），並精簡弧線分段網格 65%。

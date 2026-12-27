@@ -146,6 +146,9 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
   let currentRouteSegments = [];
   let animatedArcItems = [];
   let isDisposed = false;
+  const isTouchLike =
+    typeof window !== 'undefined' &&
+    (window.innerWidth <= 900 || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
   const startTimeMs = performance.now();
 
   function applyLightingTheme() {
@@ -272,7 +275,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
     animatedArcItems = [];
     arcsGroup = new THREE.Group();
 
-    const reducedMotion = prefersReducedMotion();
+    const staticArrowsOnly = prefersReducedMotion() || isTouchLike;
     const upAxis = new THREE.Vector3(0, 1, 0);
 
     for (const seg of currentRouteSegments) {
@@ -366,9 +369,9 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
         arrows.push({ mesh: arrowMesh, phase });
       }
 
-      // 4. 精巧流動光點
+      // 4. 精巧流動光點（僅桌機啟用，手機維持靜態清爽指向箭頭 0 待機耗電）
       let pulseOrb = null;
-      if (!reducedMotion && isActive) {
+      if (!staticArrowsOnly && isActive) {
         pulseOrb = new THREE.Mesh(
           new THREE.BoxGeometry(tubeRadius * 1.9, tubeRadius * 1.9, tubeRadius * 1.9),
           new THREE.MeshBasicMaterial({
@@ -386,7 +389,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
         pulseOrb,
         speed: isActive ? 0.2 : 0.12,
         isActive,
-        reducedMotion,
+        reducedMotion: staticArrowsOnly,
       });
     }
 
@@ -428,10 +431,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
 
   let animTimerId = null;
   let isInteracting = false;
-  const isTouchLike =
-    typeof window !== 'undefined' &&
-    (window.innerWidth <= 900 || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
-  const idleTickMs = isTouchLike ? 130 : 85;
+  const idleTickMs = 85;
 
   function stopAnimLoop() {
     if (animTimerId !== null) {
@@ -441,8 +441,9 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
   }
 
   function scheduleNextAnimFrame() {
-    // 拖曳／縮放互動中由 MapLibre 原生 60fps 驅動重繪，絕不疊加額外計時器搶佔幀時間
-    if (isDisposed || isInteracting || animTimerId !== null) return;
+    // 手機／觸控裝置停用待機背景重繪，實現 0% 閒置 GPU 負載與極速觸控響應；
+    // 桌機拖曳／縮放互動中由 MapLibre 原生 60fps 驅動重繪，絕不疊加額外計時器搶佔幀時間
+    if (isDisposed || isInteracting || isTouchLike || animTimerId !== null) return;
     const hasAnimated = animatedArcItems.some((item) => !item.reducedMotion);
     if (!hasAnimated) return;
     if (typeof document !== 'undefined' && document.hidden) {

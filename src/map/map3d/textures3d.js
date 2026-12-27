@@ -19,19 +19,21 @@ function createPixelCanvas(size = 32) {
   return c;
 }
 
-function finalizePixelTexture(canvas, { repeatX = 1, repeatY = 1, srgb = true } = {}) {
+function finalizePixelTexture(canvas, { repeatX = 1, repeatY = 1, srgb = true, crisp = true } = {}) {
   if (!canvas) return null;
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  // 麥塊銳利像素邊緣：放大時採 NearestFilter 呈現清脆方塊像素質感，縮小時防摩爾紋閃爍
+  // 麥塊銳利像素風格：雙向 NearestFilter 確保手機斜視角下窗格依然清脆方正不糊成一團
   tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.minFilter = crisp ? THREE.NearestFilter : THREE.LinearMipmapLinearFilter;
+  if (crisp) {
+    tex.generateMipmaps = false;
+  }
   if (srgb && THREE.SRGBColorSpace) {
     tex.colorSpace = THREE.SRGBColorSpace;
   }
-  // 麥塊像素風格不需各向異性過濾，設為 1 可省下行動端 GPU 4 倍貼圖採樣開銷
   tex.anisotropy = 1;
   tex.needsUpdate = true;
   return tex;
@@ -59,14 +61,13 @@ function makeVoxelLeavesTexture(palette, seed = 1) {
       ctx.fillRect(x, y, 1, 1);
     }
   }
-  // 邊緣像素微暗，強化體素方塊立體輪廓
   ctx.fillStyle = 'rgba(0, 0, 0, 0.12)';
   ctx.fillRect(0, 0, size, 1);
   ctx.fillRect(0, size - 1, size, 1);
   ctx.fillRect(0, 0, 1, size);
   ctx.fillRect(size - 1, 0, 1, size);
 
-  return finalizePixelTexture(c, { repeatX: 1, repeatY: 1 });
+  return finalizePixelTexture(c, { repeatX: 1, repeatY: 1, crisp: true });
 }
 
 /**
@@ -91,11 +92,11 @@ function makeVoxelBarkTexture(dark = false) {
       }
     }
   }
-  return finalizePixelTexture(c, { repeatX: 1, repeatY: 1 });
+  return finalizePixelTexture(c, { repeatX: 1, repeatY: 1, crisp: true });
 }
 
 /**
- * 繪製 64×64 麥塊都市建築立面（6 欄 × 4 層整齊像素玻璃窗格，寬窄建築皆不拉扁；夜間自動亮起暖黃像素窗燈！）
+ * 繪製 64×64 麥塊都市建築立面（支援 2 層矮房版與 4 層高樓版，避免矮房窗戶被壓扁拉糊！）
  */
 function makeVoxelCityFacadeTexture({
   wallMain,
@@ -106,6 +107,8 @@ function makeVoxelCityFacadeTexture({
   windowNightLit,
   windowNightOff,
   dark = false,
+  floors = 4,
+  cols = 5,
   seed = 1,
 }) {
   const size = 64;
@@ -113,7 +116,7 @@ function makeVoxelCityFacadeTexture({
   if (!c) return null;
   const ctx = c.getContext('2d');
 
-  // 1. 2×2 像素方塊肌理（保持麥塊大顆粒像素感）
+  // 1. 2×2 像素方塊肌理
   for (let y = 0; y < size; y += 2) {
     for (let x = 0; x < size; x += 2) {
       const r = hash2d(x, y, seed);
@@ -122,45 +125,47 @@ function makeVoxelCityFacadeTexture({
     }
   }
 
-  // 2. 樓層水平腰線（4 層，每層 16px）與左右轉角柱線
+  // 2. 樓層水平腰線與轉角柱線
+  const floorH = Math.floor(size / floors);
   ctx.fillStyle = trimColor;
-  for (let y = 0; y < size; y += 16) {
-    ctx.fillRect(0, y, size, 2);
+  for (let f = 0; f < floors; f++) {
+    ctx.fillRect(0, f * floorH, size, 2);
   }
   ctx.fillRect(0, 0, 2, size);
   ctx.fillRect(size - 2, 0, 2, size);
 
-  // 3. 每層 6 扇銳利像素方窗（寬 6px × 高 8px）
-  const cols = 6;
-  const colStep = 10;
-  for (let floor = 0; floor < 4; floor++) {
-    const wy = floor * 16 + 4;
+  // 3. 銳利方正像素玻璃窗
+  const colStep = Math.floor((size - 6) / cols);
+  const winW = Math.max(5, colStep - 5);
+  const winH = Math.max(7, Math.floor(floorH * 0.54));
+  const winYOff = Math.floor((floorH - winH) / 2) + 1;
+
+  for (let floor = 0; floor < floors; floor++) {
+    const wy = floor * floorH + winYOff;
     for (let col = 0; col < cols; col++) {
-      const wx = 3 + col * colStep;
-      // 窗框陰影
+      const wx = 4 + col * colStep;
       ctx.fillStyle = trimColor;
-      ctx.fillRect(wx - 1, wy - 1, 8, 10);
+      ctx.fillRect(wx - 1, wy - 1, winW + 2, winH + 2);
 
       if (dark) {
-        const lit = hash2d(col, floor, seed + 41) > 0.28;
+        const lit = hash2d(col, floor, seed + 41) > 0.3;
         ctx.fillStyle = lit ? windowNightLit : windowNightOff;
-        ctx.fillRect(wx, wy, 6, 8);
+        ctx.fillRect(wx, wy, winW, winH);
         if (lit) {
           ctx.fillStyle = '#FFF7D4';
-          ctx.fillRect(wx, wy, 3, 3);
+          ctx.fillRect(wx, wy, Math.max(2, Math.floor(winW * 0.45)), Math.max(2, Math.floor(winH * 0.4)));
         }
       } else {
         ctx.fillStyle = windowDay;
-        ctx.fillRect(wx, wy, 6, 8);
-        // 經典麥塊玻璃左上斜反光
+        ctx.fillRect(wx, wy, winW, winH);
         ctx.fillStyle = windowHighlight;
-        ctx.fillRect(wx, wy, 3, 2);
+        ctx.fillRect(wx, wy, Math.max(2, Math.floor(winW * 0.5)), 2);
         ctx.fillRect(wx, wy + 2, 2, 2);
       }
     }
   }
 
-  return finalizePixelTexture(c, { repeatX: 1, repeatY: 1 });
+  return finalizePixelTexture(c, { repeatX: 1, repeatY: 1, crisp: true });
 }
 
 /**
@@ -403,6 +408,7 @@ export function getArchitecturalTexture(kind, { dark = false, color = null } = {
   }
   let tex = null;
   if (kind === 'kawara') tex = makeVoxelRoofTileTexture(color || (dark ? '#4B5868' : '#596778'), dark);
+  else if (kind === 'voxel_roof_tile_neutral') tex = makeVoxelRoofTileTexture(color || '#DCE3EC', dark);
   else if (kind === 'copper_roof') tex = makeVoxelRoofTileTexture(color || (dark ? '#387A68' : '#43967E'), dark);
   else if (kind === 'thatch') tex = makeVoxelThatchTexture(dark);
   else if (kind === 'ishigaki') tex = makeVoxelStoneBrickTexture(dark);
@@ -429,53 +435,65 @@ export function getArchitecturalTexture(kind, { dark = false, color = null } = {
     );
   } else if (kind === 'voxel_oak_bark') {
     tex = makeVoxelBarkTexture(dark);
-  } else if (kind === 'voxel_facade_cream') {
+  } else if (kind === 'voxel_facade_cream' || kind === 'voxel_facade_low_cream') {
+    const isLow = kind === 'voxel_facade_low_cream';
     tex = makeVoxelCityFacadeTexture({
-      wallMain: dark ? '#414F66' : '#F0E6D4',
-      wallAlt: dark ? '#39465C' : '#E5D8C2',
-      trimColor: dark ? '#2A3548' : '#C9BAA2',
+      wallMain: dark ? '#45546D' : '#F0E6D4',
+      wallAlt: dark ? '#3C4A62' : '#E5D8C2',
+      trimColor: dark ? '#2B374B' : '#C9BAA2',
       windowDay: '#6BA9D4',
       windowHighlight: '#CBEBFF',
       windowNightLit: '#FFD068',
       windowNightOff: '#232F42',
       dark,
-      seed: 1,
+      floors: isLow ? 2 : 4,
+      cols: isLow ? 4 : 5,
+      seed: isLow ? 11 : 1,
     });
-  } else if (kind === 'voxel_facade_slate') {
+  } else if (kind === 'voxel_facade_slate' || kind === 'voxel_facade_low_slate') {
+    const isLow = kind === 'voxel_facade_low_slate';
     tex = makeVoxelCityFacadeTexture({
-      wallMain: dark ? '#36465E' : '#CFD7E2',
-      wallAlt: dark ? '#2E3C52' : '#C1CBD8',
-      trimColor: dark ? '#232F42' : '#9AA6B6',
+      wallMain: dark ? '#3A4B65' : '#CFD7E2',
+      wallAlt: dark ? '#314058' : '#C1CBD8',
+      trimColor: dark ? '#243145' : '#9AA6B6',
       windowDay: '#5C98C4',
       windowHighlight: '#BCE5FF',
       windowNightLit: '#FFDC80',
       windowNightOff: '#1F2B3D',
       dark,
-      seed: 2,
+      floors: isLow ? 2 : 4,
+      cols: isLow ? 4 : 5,
+      seed: isLow ? 12 : 2,
     });
-  } else if (kind === 'voxel_facade_brick') {
+  } else if (kind === 'voxel_facade_brick' || kind === 'voxel_facade_low_brick') {
+    const isLow = kind === 'voxel_facade_low_brick';
     tex = makeVoxelCityFacadeTexture({
-      wallMain: dark ? '#634342' : '#D99477',
-      wallAlt: dark ? '#563838' : '#CC8466',
-      trimColor: dark ? '#3C2829' : '#E8D9C5',
+      wallMain: dark ? '#694746' : '#D99477',
+      wallAlt: dark ? '#5B3B3B' : '#CC8466',
+      trimColor: dark ? '#3F2A2B' : '#E8D9C5',
       windowDay: '#649BC4',
       windowHighlight: '#C9E8FF',
       windowNightLit: '#FFC95E',
       windowNightOff: '#2A2B3A',
       dark,
-      seed: 3,
+      floors: isLow ? 2 : 4,
+      cols: isLow ? 4 : 5,
+      seed: isLow ? 13 : 3,
     });
-  } else if (kind === 'voxel_facade_wood') {
+  } else if (kind === 'voxel_facade_wood' || kind === 'voxel_facade_low_wood') {
+    const isLow = kind === 'voxel_facade_low_wood';
     tex = makeVoxelCityFacadeTexture({
-      wallMain: dark ? '#4F423B' : '#DEC3A1',
-      wallAlt: dark ? '#443832' : '#CFAF89',
-      trimColor: dark ? '#2E2521' : '#856044',
+      wallMain: dark ? '#55473F' : '#DEC3A1',
+      wallAlt: dark ? '#493C35' : '#CFAF89',
+      trimColor: dark ? '#322823' : '#856044',
       windowDay: '#5B88A8',
       windowHighlight: '#BBDDF2',
       windowNightLit: '#FFBD52',
       windowNightOff: '#26242C',
       dark,
-      seed: 4,
+      floors: isLow ? 2 : 4,
+      cols: isLow ? 4 : 5,
+      seed: isLow ? 14 : 4,
     });
   }
 

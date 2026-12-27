@@ -12,11 +12,15 @@ import { getArchitecturalTexture } from './textures3d.js';
  *   三層麥塊階梯斜屋頂、中高層屋頂女兒牆與柔和地面接觸陰影。
  */
 
-const FACADE_STYLES = [
-  { key: 'cream', texture: 'voxel_facade_cream' },
-  { key: 'slate', texture: 'voxel_facade_slate' },
-  { key: 'brick', texture: 'voxel_facade_brick' },
-  { key: 'wood', texture: 'voxel_facade_wood' },
+const FACADE_BUCKETS = [
+  { bucketKey: 'low_cream', texture: 'voxel_facade_low_cream' },
+  { bucketKey: 'low_slate', texture: 'voxel_facade_low_slate' },
+  { bucketKey: 'low_brick', texture: 'voxel_facade_low_brick' },
+  { bucketKey: 'low_wood', texture: 'voxel_facade_low_wood' },
+  { bucketKey: 'tall_cream', texture: 'voxel_facade_cream' },
+  { bucketKey: 'tall_slate', texture: 'voxel_facade_slate' },
+  { bucketKey: 'tall_brick', texture: 'voxel_facade_brick' },
+  { bucketKey: 'tall_wood', texture: 'voxel_facade_wood' },
 ];
 
 const SHARED_UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
@@ -61,18 +65,13 @@ export function classifyVoxelBuildingStyle(fp) {
 }
 
 /**
- * 建立整個前景都市的高效能麥塊體素建築 InstancedMesh 群組（全場僅約 10 個 GPU Draw Calls）
+ * 建立整個前景都市的高效能麥塊體素建築 InstancedMesh 群組（全場僅約 11 個 GPU Draw Calls）
  */
 export function buildVoxelCityBuildingsGroup(buildings = [], toLocalMeters, dark = false) {
   const group = new THREE.Group();
   if (!Array.isArray(buildings) || buildings.length === 0) return group;
 
-  const buckets = {
-    cream: [],
-    slate: [],
-    brick: [],
-    wood: [],
-  };
+  const buckets = Object.fromEntries(FACADE_BUCKETS.map((b) => [b.bucketKey, []]));
   const gableRoofs = [];
   const flatTopTrims = [];
   const shadows = [];
@@ -83,6 +82,7 @@ export function buildVoxelCityBuildingsGroup(buildings = [], toLocalMeters, dark
     const d = Math.max(4.0, Math.min(72, b.depthMeters || 8));
     const h = Math.max(4.0, Math.min(72, b.height || 8));
     const styleKey = classifyVoxelBuildingStyle(b);
+    const tier = h <= 10.5 ? 'low' : 'tall';
 
     const entry = {
       ...b,
@@ -93,7 +93,7 @@ export function buildVoxelCityBuildingsGroup(buildings = [], toLocalMeters, dark
       angleRad: Number.isFinite(b.angleRad) ? b.angleRad : 0,
     };
 
-    buckets[styleKey].push(entry);
+    buckets[`${tier}_${styleKey}`].push(entry);
     shadows.push(entry);
 
     if (!b.hasHistoricRoof) {
@@ -128,9 +128,9 @@ export function buildVoxelCityBuildingsGroup(buildings = [], toLocalMeters, dark
     group.add(shadowMesh);
   }
 
-  // 2. 四種麥塊像素窗格立面主體（單一 MeshLambertMaterial，每類僅 1 Draw Call，GPU 速度提升 4 倍！）
-  for (const style of FACADE_STYLES) {
-    const list = buckets[style.key];
+  // 2. 分樓層（2 層矮房／4 層高樓）四風格麥塊像素窗格立面主體，窗戶方正不壓扁拉糊！
+  for (const style of FACADE_BUCKETS) {
+    const list = buckets[style.bucketKey];
     if (list.length === 0) continue;
 
     const tex = getArchitecturalTexture(style.texture, { dark });
@@ -155,19 +155,21 @@ export function buildVoxelCityBuildingsGroup(buildings = [], toLocalMeters, dark
     group.add(mesh);
   }
 
-  // 3. 低矮建築「麥塊三層階梯式方塊斜屋頂」（合併為單一 InstancedMesh：3*n 實例僅需 1 Draw Call！）
+  // 3. 低矮建築「麥塊三層階梯式方塊斜屋頂」（使用明亮中性瓦片底圖＋instanceColor 著色，夜間絕不雙重壓暗成黑塊！）
   if (gableRoofs.length > 0) {
-    const roofTex = getArchitecturalTexture('kawara', { dark });
+    const roofTex = getArchitecturalTexture('voxel_roof_tile_neutral', { dark });
     const roofMat = new THREE.MeshLambertMaterial({
       color: '#FFFFFF',
       map: roofTex,
+      emissive: dark ? new THREE.Color('#1B293D') : new THREE.Color('#000000'),
+      emissiveIntensity: dark ? 0.62 : 0,
     });
 
     const totalRoofSlabs = gableRoofs.length * 3;
     const roofMesh = new THREE.InstancedMesh(SHARED_UNIT_BOX, roofMat, totalRoofSlabs);
     const roofColors = dark
-      ? [new THREE.Color('#56687E'), new THREE.Color('#6D5649'), new THREE.Color('#475A70')]
-      : [new THREE.Color('#6C7F96'), new THREE.Color('#AD6B4E'), new THREE.Color('#55718A'), new THREE.Color('#8C6E58')];
+      ? [new THREE.Color('#7C96B4'), new THREE.Color('#A88268'), new THREE.Color('#6984A3')]
+      : [new THREE.Color('#6C7F96'), new THREE.Color('#B56F50'), new THREE.Color('#56748E'), new THREE.Color('#94745D')];
 
     let cursor = 0;
     for (const b of gableRoofs) {
@@ -208,9 +210,13 @@ export function buildVoxelCityBuildingsGroup(buildings = [], toLocalMeters, dark
 
   // 4. 中高層現代建築「屋頂女兒牆蓋板 ＋ 機房方塊」（合併為單一 InstancedMesh：2*n 實例僅 1 Draw Call！）
   if (flatTopTrims.length > 0) {
-    const trimMat = new THREE.MeshLambertMaterial({ color: '#FFFFFF' });
-    const capColor = new THREE.Color(dark ? '#415570' : '#D5DEE8');
-    const pentColor = new THREE.Color(dark ? '#31425A' : '#B5C1D0');
+    const trimMat = new THREE.MeshLambertMaterial({
+      color: '#FFFFFF',
+      emissive: dark ? new THREE.Color('#182436') : new THREE.Color('#000000'),
+      emissiveIntensity: dark ? 0.5 : 0,
+    });
+    const capColor = new THREE.Color(dark ? '#587294' : '#D5DEE8');
+    const pentColor = new THREE.Color(dark ? '#405776' : '#B5C1D0');
     const trimMesh = new THREE.InstancedMesh(SHARED_UNIT_BOX, trimMat, flatTopTrims.length * 2);
 
     let cursor = 0;

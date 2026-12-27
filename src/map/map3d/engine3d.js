@@ -138,9 +138,13 @@ export async function createMap3DEngine({
   const isCompactDevice =
     typeof window !== 'undefined' &&
     (window.innerWidth <= 900 || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
+  const pitchPresets = isCompactDevice ? [34, 46, 56] : PITCH_PRESETS;
+  const maxPitchLimit = isCompactDevice ? 56 : 66;
   const targetPixelRatio =
     typeof window !== 'undefined'
-      ? Math.min(window.devicePixelRatio || 1, isCompactDevice ? 1.25 : 1.5)
+      ? isCompactDevice
+        ? 1
+        : Math.min(window.devicePixelRatio || 1, 1.5)
       : 1;
 
   let osmAbortCtrl = null;
@@ -183,9 +187,9 @@ export async function createMap3DEngine({
     style: initialStyle,
     center: initialLngLat,
     zoom: initialZoom,
-    pitch: PITCH_PRESETS[pitchPresetIdx],
+    pitch: pitchPresets[pitchPresetIdx],
     bearing: -14,
-    maxPitch: 66,
+    maxPitch: maxPitchLimit,
     minZoom: 2,
     maxZoom: 19.5,
     pixelRatio: targetPixelRatio,
@@ -385,9 +389,21 @@ export async function createMap3DEngine({
     const cObj = map.getCenter();
     const centerPt = cObj ? { lat: cObj.lat, lng: cObj.lng } : null;
 
-    // 依裝置等級自適應體素與造景配額（手機極致流暢、桌機細緻飽滿）
-    const voxelRadiusMeters = isCompactDevice ? 420 : 560;
-    const maxVoxelBuildings = isCompactDevice ? 180 : 300;
+    // 傾斜視角下鏡頭實際注視點位於 center 前方約 70m，前移體素搜尋圓心可避免手機直螢幕遠處邊緣建築空缺
+    let voxelSearchPt = centerPt;
+    if (centerPt && map.getPitch() > 25) {
+      const bearingRad = (map.getBearing() * Math.PI) / 180;
+      const forwardMeters = isCompactDevice ? 78 : 65;
+      const cosLat = Math.max(0.2, Math.cos((centerPt.lat * Math.PI) / 180));
+      voxelSearchPt = {
+        lat: centerPt.lat + (Math.cos(bearingRad) * forwardMeters) / 111320,
+        lng: centerPt.lng + (Math.sin(bearingRad) * forwardMeters) / (111320 * cosLat),
+      };
+    }
+
+    // 依裝置等級自適應體素與造景配額（手機極致流暢且視窗填滿、桌機細緻飽滿）
+    const voxelRadiusMeters = isCompactDevice ? 460 : 560;
+    const maxVoxelBuildings = isCompactDevice ? 220 : 300;
     const maxHistoricRoofs = isCompactDevice ? 90 : 130;
     const maxTrees = isCompactDevice ? 180 : 260;
     const maxLanterns = isCompactDevice ? 24 : 36;
@@ -430,8 +446,8 @@ export async function createMap3DEngine({
       return;
     }
 
-    const qLat = centerPt ? Math.round(centerPt.lat / 0.00055) : 0;
-    const qLng = centerPt ? Math.round(centerPt.lng / 0.00065) : 0;
+    const qLat = voxelSearchPt ? Math.round(voxelSearchPt.lat / 0.00055) : 0;
+    const qLng = voxelSearchPt ? Math.round(voxelSearchPt.lng / 0.00065) : 0;
     const qZoom = Math.round(zoom * 2);
     const sig = `${qLat}:${qLng}:${qZoom}:${roadBridgeFeats.length}:${bldFeats.length}:${parkFeats.length}:${landcoverFeats.length}:${poiFeats.length}:${currentRegionalLandmarks.length}`;
     if (!force && sig === lastVectorSignature) {
@@ -544,9 +560,9 @@ export async function createMap3DEngine({
       for (const ring of rings) {
         if (!Array.isArray(ring) || ring.length < 4) continue;
         // 0.0001ms 首點距離粗篩：不在鏡頭周邊與歷史區的建築直接跳過，不執行昂貴三角運算！
-        if (centerPt) {
+        if (voxelSearchPt) {
           const p0 = ring[0];
-          if (Math.abs(p0[1] - centerPt.lat) > degLatLimit || Math.abs(p0[0] - centerPt.lng) > degLngLimit) {
+          if (Math.abs(p0[1] - voxelSearchPt.lat) > degLatLimit || Math.abs(p0[0] - voxelSearchPt.lng) > degLngLimit) {
             continue;
           }
         }
@@ -587,8 +603,8 @@ export async function createMap3DEngine({
           }
         }
 
-        if (zoom >= 14.5 && centerPt) {
-          const distToCenter = approxMeters(centerPt.lat, centerPt.lng, analyzed.lat, analyzed.lng);
+        if (zoom >= 14.5 && voxelSearchPt) {
+          const distToCenter = approxMeters(voxelSearchPt.lat, voxelSearchPt.lng, analyzed.lat, analyzed.lng);
           if (
             distToCenter <= voxelRadiusMeters &&
             analyzed.widthMeters >= 4.0 &&
@@ -834,8 +850,8 @@ export async function createMap3DEngine({
   function bind3DHudControls() {
     const onTiltClick = () => {
       stopOrbit();
-      pitchPresetIdx = (pitchPresetIdx + 1) % PITCH_PRESETS.length;
-      const targetPitch = PITCH_PRESETS[pitchPresetIdx];
+      pitchPresetIdx = (pitchPresetIdx + 1) % pitchPresets.length;
+      const targetPitch = pitchPresets[pitchPresetIdx];
       const tiltLabel = document.getElementById('map-3d-tilt-label');
       if (tiltLabel) tiltLabel.textContent = `${targetPitch}°`;
       map.easeTo({ pitch: targetPitch, duration: 360, essential: true });
@@ -1149,7 +1165,7 @@ export async function createMap3DEngine({
             map.flyTo({
               center: [lng, lat],
               zoom: Math.max(16.4, map.getZoom()),
-              pitch: 60,
+              pitch: Math.min(maxPitchLimit, 60),
               duration: 720,
               essential: true,
             });
@@ -1177,7 +1193,7 @@ export async function createMap3DEngine({
       map.flyTo({
         center: [lng, lat],
         zoom: toMapLibreZoom(zoom2dTarget),
-        pitch: Math.max(46, map.getPitch()),
+        pitch: Math.min(maxPitchLimit, Math.max(44, map.getPitch())),
         duration: 720,
         essential: true,
       });
@@ -1213,7 +1229,7 @@ export async function createMap3DEngine({
         map.flyTo({
           center: [pts[0][1], pts[0][0]],
           zoom: Math.min(16.2, maxZoom3d),
-          pitch: Math.max(50, map.getPitch()),
+          pitch: Math.min(maxPitchLimit, Math.max(46, map.getPitch())),
           duration: 720,
           essential: true,
         });
@@ -1234,7 +1250,7 @@ export async function createMap3DEngine({
           left: Math.max(36, leftPad),
         },
         maxZoom: Math.min(16.5, maxZoom3d),
-        pitch: Math.max(50, map.getPitch()),
+        pitch: Math.min(maxPitchLimit, Math.max(46, map.getPitch())),
         duration: 720,
         essential: true,
       });

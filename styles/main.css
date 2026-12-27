@@ -2170,6 +2170,152 @@ html.dark .poi3d-card-add-btn {
   }
 }
 
+/* 夜間模式 MapLibre 授權膠囊柔和化 */
+html.dark #map-3d .maplibregl-ctrl-attrib {
+  background: rgba(18, 25, 36, 0.72);
+  color: #9FB1C8;
+}
+html.dark #map-3d .maplibregl-ctrl-attrib a {
+  color: #B7C9E2;
+}
+html.dark #map-3d .maplibregl-ctrl-attrib-button {
+  filter: invert(0.88);
+}
+
+/* ---------- 手機端 3D 專屬精巧排版與零卡頓最佳化（停用多層無限 CSS 動畫，釋放 GPU 合成頻寬） ---------- */
+@media (max-width: 767px) {
+  #map-top-left-hud {
+    left: 10px;
+    top: 10px;
+  }
+  #map-top-left-hud > div {
+    max-width: calc(100vw - 208px);
+    padding: 6px 10px;
+    border-radius: 14px;
+  }
+  #map-active-day-name {
+    font-size: 13px;
+  }
+  #map-top-right-hud {
+    right: 10px;
+    top: 10px;
+    gap: 6px;
+  }
+  #map-top-right-hud > button {
+    height: 36px;
+    border-radius: 13px;
+  }
+  #map-top-right-hud > button:not(#btn-toggle-map-3d) {
+    width: 36px;
+  }
+  #btn-toggle-map-3d {
+    padding-left: 9px;
+    padding-right: 9px;
+    font-size: 11px;
+  }
+
+  #map-3d-controls {
+    top: 54px;
+    right: 10px;
+    border-radius: 14px;
+  }
+  .map-3d-hud-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  /* 授權資訊 (i) 精巧收在左下角清單鈕上方並保留呼吸空隙 */
+  #map-3d .maplibregl-ctrl-bottom-right {
+    left: 10px;
+    right: auto;
+    bottom: calc(82px + env(safe-area-inset-bottom));
+  }
+  #map-3d .maplibregl-ctrl-attrib {
+    opacity: 0.56;
+    font-size: 9px;
+  }
+
+  /* 手機直螢幕 3D 懸停標點精巧化：畫面更通透不互相壓疊，並停用無限重繪動畫消除掉幀 */
+  .pin3d-ground-pad {
+    width: 24px;
+    height: 24px;
+  }
+  .pin3d-ground-core {
+    inset: 6px;
+    border-width: 1.5px;
+    box-shadow: 0 0 8px var(--pin-color, #A46C49);
+  }
+  .pin3d-ground-pulse {
+    animation: none;
+    opacity: 0.42;
+    border-width: 1.5px;
+  }
+  .pin3d-beam {
+    width: 2.5px;
+    height: 36px;
+    box-shadow: none;
+  }
+  .pin3d-float-stage {
+    bottom: 38px;
+  }
+  .pin3d-medallion-wrap {
+    animation: none;
+  }
+  .pin3d-orbit-ring {
+    width: 54px;
+    height: 54px;
+    border-width: 2px;
+    box-shadow: none;
+    animation: none;
+  }
+  .pin3d-medallion-hit {
+    width: 42px;
+    height: 42px;
+    padding: 2px;
+    border-width: 2px;
+    box-shadow:
+      0 6px 14px -4px rgba(18, 14, 10, 0.42),
+      0 0 0 2px rgba(255, 253, 249, 0.72);
+  }
+  html.dark .pin3d-medallion-hit {
+    box-shadow:
+      0 8px 16px -4px rgba(0, 0, 0, 0.65),
+      0 0 0 2px rgba(20, 27, 38, 0.88);
+  }
+  .pin3d-visit-badges {
+    top: -10px;
+    gap: 2px;
+  }
+  .pin3d-visit-badge {
+    width: 18px;
+    height: 18px;
+    font-size: 9.5px;
+    border-width: 1.5px;
+  }
+  .pin3d-child-count {
+    min-width: 18px;
+    height: 18px;
+    font-size: 9px;
+    line-height: 14px;
+  }
+  .pin3d-title-pill {
+    margin-top: 4px;
+    max-width: 96px;
+    padding: 2px 7px;
+    font-size: 10px;
+    box-shadow: 0 4px 10px -3px rgba(0, 0, 0, 0.35);
+  }
+  .route3d-apex-pill {
+    padding: 2.5px 8px;
+    font-size: 10px;
+    transform: translateY(-28px);
+    box-shadow: 0 6px 12px -4px rgba(0, 0, 0, 0.35);
+  }
+  .route3d-apex-pill:active {
+    transform: translateY(-27px) scale(0.95);
+  }
+}
+
 
 
 

@@ -209,14 +209,31 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
       };
     }
 
-    // 5. 道路、公園步道與橋樑（日夜皆整齊鋪設柏油路面；公園步道去白虛線改溫潤砂石小徑）
+    // 5. 道路、人行廣場、公園步道、鐵路與橋樑（日夜皆整齊鋪設柏油路面；移除亮白斑馬紋 fill-pattern 與粗重鐵路斜線）
+    if (type === 'fill' && srcLayer === 'transportation') {
+      const cleanAreaPaint = { ...(layer.paint || {}) };
+      delete cleanAreaPaint['fill-pattern'];
+      return {
+        ...layer,
+        paint: {
+          ...cleanAreaPaint,
+          'fill-color': palette.footpath,
+          'fill-opacity': dark ? 0.58 : 0.82,
+        },
+      };
+    }
+
     if (type === 'line' && srcLayer === 'transportation') {
       if (matchesAny(id, ['rail', 'transit'])) {
+        const cleanRailPaint = { ...(layer.paint || {}) };
+        delete cleanRailPaint['line-dasharray'];
+        const isHatching = id.includes('hatching');
         return {
           ...layer,
           paint: {
-            ...(layer.paint || {}),
+            ...cleanRailPaint,
             'line-color': palette.rail,
+            'line-opacity': isHatching ? 0 : dark ? 0.58 : 0.68,
           },
         };
       }
