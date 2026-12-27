@@ -30,49 +30,49 @@ export function to2dZoom(zoom3d = 14) {
 }
 
 const DAY_PALETTE = {
-  background: '#F4EFE6',
-  landResidential: '#EFE8DC',
-  park: '#88C97B',
-  wood: '#6BB361',
-  grass: '#A3D891',
-  water: '#4EA8EB',
-  waterOutline: '#328ED4',
-  waterway: '#2F8FD6',
-  roadMajor: '#7A8390',
-  roadMinor: '#A5ACB6',
-  roadCasing: '#DDD4C6',
-  footpath: '#E2D6BE',
-  bridgeRoad: '#8D95A1',
-  rail: '#9A8C7E',
-  labelText: '#3A322A',
-  labelHalo: 'rgba(255, 253, 249, 0.92)',
-  buildingLow: '#EDE4D6',
-  buildingMid: '#E3D5C2',
-  buildingHigh: '#D4C2AC',
-  buildingTall: '#C3B2A1',
+  background: '#E7E0D0',
+  landResidential: '#DED7C8',
+  park: '#74C757',
+  wood: '#5AAE46',
+  grass: '#8CD669',
+  water: '#3A9DE8',
+  waterOutline: '#247DC2',
+  waterway: '#298AD6',
+  roadMajor: '#606975',
+  roadMinor: '#858E9B',
+  roadCasing: '#CBC3B4',
+  footpath: '#D6C39E',
+  bridgeRoad: '#7C8591',
+  rail: '#7E7266',
+  labelText: '#2E261E',
+  labelHalo: 'rgba(255, 253, 248, 0.94)',
+  buildingLow: '#ECE2CE',
+  buildingMid: '#DFD2BC',
+  buildingHigh: '#CBD4DF',
+  buildingTall: '#B9C6D6',
 };
 
 const NIGHT_PALETTE = {
-  background: '#141B25',
-  landResidential: '#1A2331',
-  park: '#1E6346',
-  wood: '#18533B',
-  grass: '#267554',
-  water: '#154E8A',
-  waterOutline: '#2167AE',
-  waterway: '#246CB3',
-  roadMajor: '#3C4D66',
-  roadMinor: '#2A3648',
-  roadCasing: '#101620',
-  footpath: '#344457',
-  bridgeRoad: '#495D7A',
-  rail: '#53647D',
-  labelText: '#E2EBF6',
-  labelHalo: 'rgba(15, 21, 30, 0.92)',
-  buildingLow: '#2A3649',
-  buildingMid: '#33435B',
-  buildingHigh: '#3E5270',
-  buildingTall: '#4D668A',
+  background: '#0F1724',
+  landResidential: '#172130',
+  park: '#1E6141',
+  wood: '#174E35',
+  grass: '#26734D',
+  water: '#165291',
+  waterOutline: '#246DB8',
+  waterway: '#2570BA',
+  roadMajor: '#34455E',
+  roadMinor: '#253244',
+  roadCasing: '#0D131D',
+  footpath: '#354558',
+  bridgeRoad: '#435775',
+  rail: '#4E607A',
+  labelText: '#E6EFFA',
+  labelHalo: 'rgba(12, 18, 28, 0.94)',
+  buildingLow: '#2A374C',
+  buildingMid: '#344560',
+  buildingHigh: '#405678',
+  buildingTall: '#4E688F',
 };
 
 function matchesAny(str, keywords) {
@@ -261,7 +261,7 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
       };
     }
 
-    // 6. 3D 建築物擠出圖層：還原真實建築 colour、支援 feature-state 隱藏已替換古蹟與 osm_id 遮罩
+    // 6. 3D 建築物擠出圖層（中距離城市天際線；拉近至街道級 zoom >= 15.05 時高度歸零平滑交棒給 Three.js 麥塊像素建築，同時維持向量資料載入）
     if (type === 'fill-extrusion' && (srcLayer === 'building' || matchesAny(id, ['building']))) {
       hasBuilding3dLayer = true;
       return {
@@ -273,31 +273,55 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
           ...(layer.paint || {}),
           'fill-extrusion-color': buildBuildingColorExpression(palette),
           'fill-extrusion-height': [
-            'case',
-            ['boolean', ['feature-state', 'hidden3d'], false],
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            14.5,
+            [
+              'case',
+              ['boolean', ['feature-state', 'hidden3d'], false],
+              0,
+              ['coalesce', ['get', 'render_height'], 8],
+            ],
+            15.05,
             0,
-            ['coalesce', ['get', 'render_height'], 8],
           ],
           'fill-extrusion-base': [
-            'case',
-            ['boolean', ['feature-state', 'hidden3d'], false],
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            14.5,
+            [
+              'case',
+              ['boolean', ['feature-state', 'hidden3d'], false],
+              0,
+              ['coalesce', ['get', 'render_min_height'], 0],
+            ],
+            15.05,
             0,
-            ['coalesce', ['get', 'render_min_height'], 0],
           ],
-          'fill-extrusion-opacity': dark ? 0.88 : 0.92,
+          'fill-extrusion-opacity': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            14.5,
+            dark ? 0.88 : 0.92,
+            15.05,
+            0.01,
+          ],
           'fill-extrusion-vertical-gradient': true,
         },
       };
     }
 
-    // 7. 2D 建築底影（在低縮放時顯示柔和輪廓）
+    // 7. 2D 建築底影（在低縮放與麥塊建築底座顯示柔和輪廓）
     if (type === 'fill' && srcLayer === 'building') {
       return {
         ...layer,
         paint: {
           ...(layer.paint || {}),
-          'fill-color': dark ? '#202937' : '#E5DAC8',
-          'fill-outline-color': dark ? '#2E3A4D' : '#D5C6B3',
+          'fill-color': dark ? '#1B2535' : '#D3C9B7',
+          'fill-outline-color': dark ? '#29374D' : '#C2B6A1',
         },
       };
     }
@@ -331,18 +355,42 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
       paint: {
         'fill-extrusion-color': buildBuildingColorExpression(palette),
         'fill-extrusion-height': [
-          'case',
-          ['boolean', ['feature-state', 'hidden3d'], false],
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          14.5,
+          [
+            'case',
+            ['boolean', ['feature-state', 'hidden3d'], false],
+            0,
+            ['coalesce', ['get', 'render_height'], 8],
+          ],
+          15.05,
           0,
-          ['coalesce', ['get', 'render_height'], 8],
         ],
         'fill-extrusion-base': [
-          'case',
-          ['boolean', ['feature-state', 'hidden3d'], false],
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          14.5,
+          [
+            'case',
+            ['boolean', ['feature-state', 'hidden3d'], false],
+            0,
+            ['coalesce', ['get', 'render_min_height'], 0],
+          ],
+          15.05,
           0,
-          ['coalesce', ['get', 'render_min_height'], 0],
         ],
-        'fill-extrusion-opacity': dark ? 0.88 : 0.92,
+        'fill-extrusion-opacity': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          14.5,
+          dark ? 0.88 : 0.92,
+          15.05,
+          0.01,
+        ],
         'fill-extrusion-vertical-gradient': true,
       },
     };
@@ -353,19 +401,38 @@ export function buildSemantic3DStyle(baseStyle, { dark = false, excludedOsmIds =
     }
   }
 
-  // 全域環境光與方向光（強化 3D 建築立體陰影層次）
+  // 全域環境光與方向光（強化麥塊方塊立體明暗層次）
   style.light = dark
     ? {
         anchor: 'viewport',
         color: '#A9C8F5',
-        intensity: 0.42,
+        intensity: 0.44,
         position: [1.3, 210, 38],
       }
     : {
         anchor: 'viewport',
-        color: '#FFF6E8',
-        intensity: 0.46,
+        color: '#FFF8EC',
+        intensity: 0.5,
         position: [1.35, 195, 48],
+      };
+
+  // MapLibre v6 天空穹頂與柔和地平線霧化（讓麥塊現實世界有晴朗藍天／深藍夜空氛圍）
+  style.sky = dark
+    ? {
+        'sky-color': '#091121',
+        'sky-horizon-blend': 0.55,
+        'horizon-color': '#1A2D4A',
+        'horizon-fog-blend': 0.65,
+        'fog-color': '#132036',
+        'fog-ground-blend': 0.55,
+      }
+    : {
+        'sky-color': '#6CB4FA',
+        'sky-horizon-blend': 0.5,
+        'horizon-color': '#DCEEFF',
+        'horizon-fog-blend': 0.6,
+        'fog-color': '#E8F2FC',
+        'fog-ground-blend': 0.5,
       };
 
   return style;

@@ -144,6 +144,8 @@ export async function createMap3DEngine({
   let currentVectorBridges = [];
   let currentAutoPoiFeatures = [];
   let currentHistoricFootprints = [];
+  let currentVoxelBuildings = [];
+  let hiddenVoxelBuildingIds = new Set();
   let currentSceneryData = null;
   let currentOsmFeatures = [];
   let currentExcludedOsmIds = [];
@@ -264,6 +266,7 @@ export async function createMap3DEngine({
     });
     threeLayerCtrl.setSemanticFeatures(mergeSemanticFeatures());
     threeLayerCtrl.setHistoricRoofFootprints(currentHistoricFootprints);
+    threeLayerCtrl.setVoxelBuildings(currentVoxelBuildings);
     threeLayerCtrl.setSceneryData(currentSceneryData);
     threeLayerCtrl.setRouteSegments(currentRouteSegments);
 
@@ -317,30 +320,43 @@ export async function createMap3DEngine({
    * 0 延遲讀取 MapLibre 已載入的向量瓦片：
    * 1) 擷取真實橋樑折線（brunnel=bridge）並依類型套用名橋樣式（含小巧庭園木橋 garden_footbridge）
    * 2) 掃描視口內底圖 POI，自動為未建立精雕模型的神社／寺廟／鳥居／庭園茶屋補上專屬 3D 元素套件
-   * 3) 擷取白川鄉與古街建築足跡升級屋頂、壓平與地標重疊之平頂方塊，並收集建築避讓圓心
-   * 4) 依公園／樹林／水體多邊形自動佈置立體樹群、石燈籠、庭石與灌木，以及主要幹道街燈
+   * 3) 將鏡頭周邊一般建築自動升級為「麥塊像素窗格＋階梯屋頂」體素建築，歷史區加裝合掌造／町家屋頂
+   * 4) 依公園／樹林／水體多邊形自動佈置麥塊方塊樹群、櫻花樹、石燈籠、庭石、花叢與街燈
    */
   function syncVectorTileEnhancements() {
     const zoom = map.getZoom();
+    const vectorSourceName = map.getStyle()?.sources?.openmaptiles ? 'openmaptiles' : null;
     if (destroyed || zoom < 12.6) {
       if (
         currentVectorBridges.length ||
         currentHistoricFootprints.length ||
         currentAutoPoiFeatures.length ||
+        currentVoxelBuildings.length ||
         currentSceneryData
       ) {
+        if (vectorSourceName && hiddenVoxelBuildingIds.size > 0) {
+          for (const oldId of hiddenVoxelBuildingIds) {
+            try {
+              map.setFeatureState({ source: vectorSourceName, sourceLayer: 'building', id: oldId }, { hidden3d: false });
+            } catch {
+              // ignore
+            }
+          }
+          hiddenVoxelBuildingIds.clear();
+        }
         currentVectorBridges = [];
         currentHistoricFootprints = [];
         currentAutoPoiFeatures = [];
+        currentVoxelBuildings = [];
         currentSceneryData = null;
         threeLayerCtrl?.setSemanticFeatures(mergeSemanticFeatures());
         threeLayerCtrl?.setHistoricRoofFootprints([]);
+        threeLayerCtrl?.setVoxelBuildings([]);
         threeLayerCtrl?.setSceneryData(null);
       }
       return;
     }
 
-    const vectorSourceName = map.getStyle()?.sources?.openmaptiles ? 'openmaptiles' : null;
     if (!vectorSourceName) return;
 
     const boundsObj = map.getBounds();
@@ -352,6 +368,8 @@ export async function createMap3DEngine({
           east: boundsObj.getEast() + 0.0008,
         }
       : null;
+    const cObj = map.getCenter();
+    const centerPt = cObj ? { lat: cObj.lat, lng: cObj.lng } : null;
 
     // 1. 實測向量橋樑（100% 精準對齊河川與兩岸道路；庭園人行小橋採輕巧 garden_footbridge）
     const nextBridges = [];
@@ -382,7 +400,6 @@ export async function createMap3DEngine({
           const spanLen = approxMeters(start[0], start[1], end[0], end[1]);
           if (spanLen < (isFootpath ? 6 : 12)) continue;
 
-          // 以起終點對稱鍵去重（避免跨瓦片邊界重複繪製）
           const kA = `${start[0].toFixed(4)},${start[1].toFixed(4)}`;
           const kB = `${end[0].toFixed(4)},${end[1].toFixed(4)}`;
           const key = kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`;
@@ -443,11 +460,15 @@ export async function createMap3DEngine({
       }
     }
 
-    // 3. 歷史風貌區真實建築足跡自動升級合掌造／燻瓦屋頂 ＋ 精雕／自動地標底下壓平 ＋ 收集建築避讓清單
+    // 3. 麥塊前景建築自動升級（像素窗格＋階梯屋頂）＋ 歷史風貌區合掌造／燻瓦屋頂 ＋ 精雕地標壓平
     const nextRoofs = [];
+    const voxelCandidates = [];
     const buildingCenters = [];
     const seenRoofKeys = new Set();
+    const seenVoxelKeys = new Set();
+    const nextHiddenIds = new Set();
     const semanticReplacements = [...currentRegionalLandmarks, ...nextAutoPois];
+
     if (zoom >= 13.4 || currentHistoricDistricts.length > 0 || semanticReplacements.length > 0) {
       try {
         const bldFeats = map.querySourceFeatures(vectorSourceName, {
@@ -462,13 +483,14 @@ export async function createMap3DEngine({
               : geom.type === 'MultiPolygon'
                 ? geom.coordinates.map((p) => p[0])
                 : [];
-          const renderH = Number(f.properties?.render_height) || 6.2;
+          const renderH = Number(f.properties?.render_height) || 8;
+          const colour = f.properties?.colour || '';
 
           for (const ring of rings) {
             const analyzed = analyzeBuildingRing(ring);
             if (!analyzed) continue;
 
-            if (buildingCenters.length < 480) {
+            if (buildingCenters.length < 560) {
               buildingCenters.push({
                 lat: analyzed.lat,
                 lng: analyzed.lng,
@@ -482,41 +504,90 @@ export async function createMap3DEngine({
             );
             if (overlapsLandmark) {
               if (f.id != null) {
-                try {
-                  map.setFeatureState({ source: vectorSourceName, sourceLayer: 'building', id: f.id }, { hidden3d: true });
-                } catch {
-                  // ignore
-                }
+                nextHiddenIds.add(f.id);
               }
               continue;
             }
 
             // 檢查是否位於白川鄉合掌村或傳統町家保護區
             const district = matchHistoricDistrict(analyzed.lat, analyzed.lng, currentHistoricDistricts);
-            if (!district) continue;
+            let hasHistoricRoof = false;
+            if (district && analyzed.widthMeters >= 4.5 && analyzed.depthMeters >= 4.2 && analyzed.widthMeters <= 32) {
+              const rKey = `${analyzed.lat.toFixed(5)},${analyzed.lng.toFixed(5)}`;
+              if (!seenRoofKeys.has(rKey) && nextRoofs.length < 160) {
+                seenRoofKeys.add(rKey);
+                nextRoofs.push({
+                  ...analyzed,
+                  baseHeight: renderH,
+                  districtStyle: district.style,
+                });
+                hasHistoricRoof = true;
+              }
+            }
 
-            // 過濾過小棚架或超大現代建物
-            if (analyzed.widthMeters < 4.5 || analyzed.depthMeters < 4.2 || analyzed.widthMeters > 32) continue;
-
-            const rKey = `${analyzed.lat.toFixed(5)},${analyzed.lng.toFixed(5)}`;
-            if (seenRoofKeys.has(rKey)) continue;
-            seenRoofKeys.add(rKey);
-
-            nextRoofs.push({
-              ...analyzed,
-              baseHeight: renderH,
-              districtStyle: district.style,
-            });
-            if (nextRoofs.length >= 160) break;
+            // 鏡頭周邊 720m 內所有建築升級為麥塊體素建築（像素窗格＋階梯斜屋頂／精準大館舍多邊形＋接觸陰影）
+            if (zoom >= 14.5 && centerPt) {
+              const distToCenter = approxMeters(centerPt.lat, centerPt.lng, analyzed.lat, analyzed.lng);
+              if (
+                distToCenter <= 720 &&
+                analyzed.widthMeters >= 4.0 &&
+                analyzed.depthMeters >= 4.0 &&
+                analyzed.widthMeters <= 120 &&
+                analyzed.depthMeters <= 120
+              ) {
+                const vKey = `${analyzed.lat.toFixed(5)},${analyzed.lng.toFixed(5)}`;
+                if (!seenVoxelKeys.has(vKey)) {
+                  seenVoxelKeys.add(vKey);
+                  voxelCandidates.push({
+                    ...analyzed,
+                    height: renderH,
+                    colour,
+                    ring,
+                    hasHistoricRoof,
+                    featureId: f.id,
+                    distToCenter,
+                  });
+                }
+              }
+            }
           }
-          if (nextRoofs.length >= 160 && buildingCenters.length >= 480) break;
         }
       } catch {
         // ignore
       }
     }
 
-    // 4. 依地點分類自動生成公園／森林 3D 樹木、日式石燈籠、庭石、灌木，以及主要幹道街燈（高縮放時啟動）
+    // 依離鏡頭中心由近至遠挑出最多 520 棟前景＋中景麥塊建築
+    voxelCandidates.sort((a, b) => a.distToCenter - b.distToCenter);
+    const nextVoxelBuildings = voxelCandidates.slice(0, 520);
+
+    // 同步 feature-state（僅對精雕地標／自動神社壓平底圖方塊；前景建築已由 style3d 在 zoom >= 15.05 自動平滑交棒）
+    let changedFeatureState = false;
+    for (const oldId of hiddenVoxelBuildingIds) {
+      if (!nextHiddenIds.has(oldId)) {
+        changedFeatureState = true;
+        try {
+          map.setFeatureState({ source: vectorSourceName, sourceLayer: 'building', id: oldId }, { hidden3d: false });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    for (const newId of nextHiddenIds) {
+      if (!hiddenVoxelBuildingIds.has(newId)) {
+        changedFeatureState = true;
+        try {
+          map.setFeatureState({ source: vectorSourceName, sourceLayer: 'building', id: newId }, { hidden3d: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (changedFeatureState) {
+      hiddenVoxelBuildingIds = nextHiddenIds;
+    }
+
+    // 4. 依地點分類自動生成麥塊公園／森林方塊樹、櫻花樹、石燈籠、庭石、花叢與街燈（高縮放時啟動）
     let nextScenery = null;
     if (zoom >= 13.6) {
       try {
@@ -528,9 +599,6 @@ export async function createMap3DEngine({
           sourceLayer: 'transportation',
           filter: ['in', 'class', 'primary', 'secondary', 'tertiary', 'trunk'],
         });
-
-        const c = map.getCenter();
-        const centerPt = c ? { lat: c.lat, lng: c.lng } : null;
 
         const parkRings = [
           ...collectPolygonRings(parkFeats),
@@ -600,9 +668,11 @@ export async function createMap3DEngine({
     currentVectorBridges = nextBridges;
     currentAutoPoiFeatures = nextAutoPois;
     currentHistoricFootprints = nextRoofs;
+    currentVoxelBuildings = nextVoxelBuildings;
     currentSceneryData = nextScenery;
     threeLayerCtrl?.setSemanticFeatures(mergeSemanticFeatures());
     threeLayerCtrl?.setHistoricRoofFootprints(currentHistoricFootprints);
+    threeLayerCtrl?.setVoxelBuildings(currentVoxelBuildings);
     threeLayerCtrl?.setSceneryData(currentSceneryData);
   }
 
@@ -813,6 +883,18 @@ export async function createMap3DEngine({
 
   map.on('idle', () => {
     scheduleVectorSync(120);
+  });
+
+  let lastSourceDataSyncAt = 0;
+  map.on('sourcedata', (ev) => {
+    if (ev?.sourceId !== 'openmaptiles') return;
+    if (ev?.dataType !== 'source' || ev?.sourceDataType === 'metadata' || ev?.sourceDataType === 'visibility') return;
+    const now = performance.now();
+    if (now - lastSourceDataSyncAt < 900) return;
+    if (ev?.isSourceLoaded || ev?.tile?.state === 'loaded') {
+      lastSourceDataSyncAt = now;
+      scheduleVectorSync(280);
+    }
   });
 
   map.on('moveend', () => {

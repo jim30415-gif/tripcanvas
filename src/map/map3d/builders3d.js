@@ -560,53 +560,55 @@ export function buildShrineMesh(feature, dark) {
   veranda.position.y = 0.5 + plinthH + bodyH * 0.1;
   group.add(veranda);
 
-  // 入母屋重簷飛翼屋頂（兩段坡度營造柔和反翹曲線）
-  const lowerRoofH = h * 0.22;
-  const lowerRoof = new THREE.Mesh(new THREE.ConeGeometry(1, lowerRoofH, 4), roofMat);
-  lowerRoof.rotation.y = Math.PI / 4;
-  lowerRoof.scale.set(w * 0.9, 1, d * 0.9);
-  lowerRoof.position.y = 0.5 + plinthH + bodyH + lowerRoofH * 0.4;
-  group.add(lowerRoof);
+  // 麥塊階梯式入母屋銅瓦飛簷（四層由寬至窄的方塊瓦頂，純正體素神社輪廓）
+  const roofBaseY = 0.5 + plinthH + bodyH;
+  const stepH = h * 0.11;
+  [
+    { sy: 0, sw: w * 1.18, sd: d * 1.12 },
+    { sy: 1, sw: w * 1.0, sd: d * 0.88 },
+    { sy: 2, sw: w * 0.82, sd: d * 0.62 },
+    { sy: 3, sw: w * 0.66, sd: d * 0.36 },
+  ].forEach((tier) => {
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(tier.sw, stepH, tier.sd), roofMat);
+    slab.position.y = roofBaseY + (tier.sy + 0.5) * stepH;
+    group.add(slab);
+  });
 
-  const upperRoofH = h * 0.32;
-  const upperRoof = new THREE.Mesh(new THREE.ConeGeometry(1, upperRoofH, 4), roofMat);
-  upperRoof.rotation.y = Math.PI / 4;
-  upperRoof.scale.set(w * 0.68, 1, d * 0.64);
-  upperRoof.position.y = 0.5 + plinthH + bodyH + lowerRoofH * 0.52 + upperRoofH * 0.48;
-  group.add(upperRoof);
-
-  // 大棟屋脊、金色鰹木與標誌性交叉千木（X 形神明造裝飾）
-  const ridgeY = 0.5 + plinthH + bodyH + lowerRoofH * 0.52 + upperRoofH * 0.94;
-  const ridge = new THREE.Mesh(new THREE.BoxGeometry(w * 0.6, h * 0.075, d * 0.09), goldMat);
+  // 大棟屋脊、金色鰹木與標誌性交叉千木（體素方塊神明造裝飾）
+  const ridgeY = roofBaseY + 4 * stepH + h * 0.04;
+  const ridge = new THREE.Mesh(new THREE.BoxGeometry(w * 0.68, h * 0.08, d * 0.12), goldMat);
   ridge.position.y = ridgeY;
   group.add(ridge);
 
   for (let i = -2; i <= 2; i++) {
-    const katsuogi = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, d * 0.2, 8), goldMat);
-    katsuogi.rotation.x = Math.PI / 2;
-    katsuogi.position.set(i * w * 0.1, ridgeY + 0.36, 0);
+    const katsuogi = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, d * 0.24), goldMat);
+    katsuogi.position.set(i * w * 0.11, ridgeY + 0.42, 0);
     group.add(katsuogi);
   }
   [-1, 1].forEach((side) => {
     [-1, 1].forEach((tilt) => {
-      const chigi = new THREE.Mesh(new THREE.BoxGeometry(0.22, h * 0.24, 0.24), goldMat);
-      chigi.position.set(side * w * 0.26, ridgeY + 0.55, 0);
+      const chigi = new THREE.Mesh(new THREE.BoxGeometry(0.28, h * 0.25, 0.28), goldMat);
+      chigi.position.set(side * w * 0.28, ridgeY + 0.6, 0);
       chigi.rotation.x = tilt * 0.45;
       group.add(chigi);
     });
   });
 
-  // 成對石燈籠（夜間散發溫潤燈火）
+  // 麥塊方塊石燈籠（石磚底座＋方柱＋發光燈籠芯＋階梯方帽）
   [-1, 1].forEach((side) => {
-    const lx = side * w * 0.3;
+    const lx = side * w * 0.32;
     const lz = d * 0.72;
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.32, 2.2, 6), stoneMat);
-    post.position.set(lx, 1.4, lz);
-    const fireBox = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.62, 0.62), lanternGlow);
-    fireBox.position.set(lx, 2.75, lz);
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.68, 0.55, 6), stoneMat);
-    cap.position.set(lx, 3.3, lz);
-    group.add(post, fireBox, cap);
+    const lBase = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.5, 1.1), stoneMat);
+    lBase.position.set(lx, 0.75, lz);
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.7, 0.55), stoneMat);
+    post.position.set(lx, 1.85, lz);
+    const fireBox = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.85, 0.85), lanternGlow);
+    fireBox.position.set(lx, 3.1, lz);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.45, 1.35), stoneMat);
+    cap.position.set(lx, 3.72, lz);
+    const tip = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.35, 0.55), stoneMat);
+    tip.position.set(lx, 4.1, lz);
+    group.add(lBase, post, fireBox, cap, tip);
   });
 
   // 入口大鳥居
@@ -621,22 +623,24 @@ export function buildShrineMesh(feature, dark) {
   frontTorii.position.set(0, 0.4, d * 0.96);
   group.add(frontTorii);
 
-  // 境內四周神木杉林元素（讓神社自帶參天古木氛圍）
-  const trunkMat = makeMat(dark ? '#4B392B' : '#6A4C36', { roughness: 0.9 });
-  const cedarMat = makeMat(dark ? '#235E42' : '#2E7047', { roughness: 0.82 });
+  // 境內四周麥塊松杉方塊神木（三層階梯針葉方塊樹）
+  const barkMat = makeMat('#FFFFFF', { map: getArchitecturalTexture('voxel_oak_bark', { dark }), roughness: 0.9 });
+  const spruceMat = makeMat('#FFFFFF', { map: getArchitecturalTexture('voxel_spruce_leaves', { dark }), roughness: 0.82 });
   [
-    [-w * 0.56, -d * 0.44, 1.1],
-    [w * 0.56, -d * 0.44, 1.0],
-    [-w * 0.58, d * 0.42, 0.92],
-    [w * 0.58, d * 0.42, 0.96],
+    [-w * 0.56, -d * 0.44, 1.12],
+    [w * 0.56, -d * 0.44, 1.02],
+    [-w * 0.58, d * 0.42, 0.94],
+    [w * 0.58, d * 0.42, 0.98],
   ].forEach(([tx, tz, sc]) => {
-    const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.26 * sc, 0.42 * sc, 3.4 * sc, 6), trunkMat);
-    tr.position.set(tx, 1.7 * sc, tz);
-    const c1 = new THREE.Mesh(new THREE.ConeGeometry(2.3 * sc, 5.2 * sc, 7), cedarMat);
-    c1.position.set(tx, 4.8 * sc, tz);
-    const c2 = new THREE.Mesh(new THREE.ConeGeometry(1.7 * sc, 4.2 * sc, 7), cedarMat);
-    c2.position.set(tx, 7.2 * sc, tz);
-    group.add(tr, c1, c2);
+    const tr = new THREE.Mesh(new THREE.BoxGeometry(1.0 * sc, 3.6 * sc, 1.0 * sc), barkMat);
+    tr.position.set(tx, 1.8 * sc, tz);
+    const l1 = new THREE.Mesh(new THREE.BoxGeometry(4.4 * sc, 1.8 * sc, 4.4 * sc), spruceMat);
+    l1.position.set(tx, 4.2 * sc, tz);
+    const l2 = new THREE.Mesh(new THREE.BoxGeometry(3.0 * sc, 1.8 * sc, 3.0 * sc), spruceMat);
+    l2.position.set(tx, 6.0 * sc, tz);
+    const l3 = new THREE.Mesh(new THREE.BoxGeometry(1.6 * sc, 1.6 * sc, 1.6 * sc), spruceMat);
+    l3.position.set(tx, 7.7 * sc, tz);
+    group.add(tr, l1, l2, l3);
   });
 
   return group;
@@ -1463,51 +1467,59 @@ export function buildHistoricRoofOverlay(footprint, toLocalMeters, dark) {
 }
 
 /**
- * 公園與庭園 3D 綠意樹冠（單一 InstancedMesh 高效能繪製）
+ * 麥塊橡木方塊樹群（Overpass 單株樹木亦統一為體素方塊樹，維持整體世界觀一致）
  */
 export function buildTreesInstancedGroup(treeFeatures, toLocalMeters, dark) {
   const group = new THREE.Group();
   if (!treeFeatures.length) return group;
 
-  const trunkGeo = new THREE.CylinderGeometry(0.24, 0.36, 2.8, 6);
-  const crownGeo = new THREE.DodecahedronGeometry(2.3, 0);
-  const trunkMat = makeMat(dark ? '#4B3A2E' : '#6F4E37', { roughness: 0.9 });
-  const crownMat = makeMat(dark ? '#2D7E54' : '#56A950', {
-    roughness: 0.78,
-    emissive: dark ? '#113A24' : '#000000',
-    emissiveIntensity: dark ? 0.25 : 0,
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const barkMat = makeMat('#FFFFFF', { map: getArchitecturalTexture('voxel_oak_bark', { dark }), roughness: 0.9 });
+  const leafMat = makeMat('#FFFFFF', {
+    map: getArchitecturalTexture('voxel_oak_leaves', { dark }),
+    roughness: 0.82,
+    emissive: dark ? '#0F3620' : '#000000',
+    emissiveIntensity: dark ? 0.28 : 0,
   });
 
   const count = treeFeatures.length;
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
-  const crowns = new THREE.InstancedMesh(crownGeo, crownMat, count);
+  const trunks = new THREE.InstancedMesh(boxGeo, barkMat, count);
+  const lowerCanopy = new THREE.InstancedMesh(boxGeo, leafMat, count);
+  const topCanopy = new THREE.InstancedMesh(boxGeo, leafMat, count);
   const dummy = new THREE.Object3D();
 
   treeFeatures.forEach((tree, idx) => {
     const pos = toLocalMeters(tree.lat, tree.lng, 0);
-    const h = Math.max(4.5, Math.min(14, tree.height || 7.5));
-    const scale = h / 7.5;
+    const h = Math.max(5.0, Math.min(14, tree.height || 7.5));
+    const s = h / 7.5;
 
-    dummy.position.set(pos.x, 1.4 * scale, pos.z);
-    dummy.scale.set(scale, scale, scale);
-    dummy.rotation.set(0, (idx * 1.17) % (Math.PI * 2), 0);
+    dummy.rotation.set(0, ((idx % 4) * Math.PI) / 2, 0);
+
+    dummy.position.set(pos.x, 1.8 * s, pos.z);
+    dummy.scale.set(1.05 * s, 3.6 * s, 1.05 * s);
     dummy.updateMatrix();
     trunks.setMatrixAt(idx, dummy.matrix);
 
-    dummy.position.set(pos.x, (2.6 + 1.9) * scale, pos.z);
-    dummy.scale.set(scale * 1.05, scale * 1.2, scale * 1.05);
+    dummy.position.set(pos.x, 4.4 * s, pos.z);
+    dummy.scale.set(4.6 * s, 2.2 * s, 4.6 * s);
     dummy.updateMatrix();
-    crowns.setMatrixAt(idx, dummy.matrix);
+    lowerCanopy.setMatrixAt(idx, dummy.matrix);
+
+    dummy.position.set(pos.x, 6.2 * s, pos.z);
+    dummy.scale.set(2.8 * s, 1.6 * s, 2.8 * s);
+    dummy.updateMatrix();
+    topCanopy.setMatrixAt(idx, dummy.matrix);
   });
 
-  trunks.instanceMatrix.needsUpdate = true;
-  crowns.instanceMatrix.needsUpdate = true;
-  group.add(trunks, crowns);
+  [trunks, lowerCanopy, topCanopy].forEach((m) => {
+    m.instanceMatrix.needsUpdate = true;
+    group.add(m);
+  });
   return group;
 }
 
 /**
- * 19. 日式庭園水畔茶亭（如兼六園內橋亭、時雨亭：木造緣側柱廊＋溫潤和風瓦頂＋夜間暖窗）
+ * 19. 麥塊日式庭園水畔茶亭（如兼六園內橋亭、時雨亭：石磚底座＋木造緣側＋三層階梯瓦頂）
  */
 export function buildGardenPavilionMesh(feature, dark) {
   const group = new THREE.Group();
@@ -1522,23 +1534,31 @@ export function buildGardenPavilionMesh(feature, dark) {
 
   const base = new THREE.Mesh(new THREE.BoxGeometry(w * 1.08, 0.9, d * 1.08), stoneMat);
   base.position.y = 0.45;
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(w * 1.04, 0.42, d * 1.04), woodMat);
-  deck.position.y = 1.1;
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(w * 1.04, 0.45, d * 1.04), woodMat);
+  deck.position.y = 1.12;
   const bodyH = h * 0.42;
   const body = new THREE.Mesh(new THREE.BoxGeometry(w * 0.78, bodyH, d * 0.74), wallMat);
-  body.position.y = 1.3 + bodyH / 2;
-  const roofH = h * 0.46;
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(1, roofH, 4), roofMat);
-  roof.rotation.y = Math.PI / 4;
-  roof.scale.set(w * 0.88, 1, d * 0.88);
-  roof.position.y = 1.3 + bodyH + roofH * 0.45;
+  body.position.y = 1.35 + bodyH / 2;
+  group.add(base, deck, body);
 
-  group.add(base, deck, body, roof);
+  // 麥塊三層階梯瓦頂
+  const roofBaseY = 1.35 + bodyH;
+  const stepH = h * 0.14;
+  [
+    { sy: 0, sw: w * 1.16, sd: d * 1.14 },
+    { sy: 1, sw: w * 0.9, sd: d * 0.84 },
+    { sy: 2, sw: w * 0.6, sd: d * 0.5 },
+  ].forEach((tier) => {
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(tier.sw, stepH, tier.sd), roofMat);
+    slab.position.y = roofBaseY + (tier.sy + 0.5) * stepH;
+    group.add(slab);
+  });
+
   return group;
 }
 
 /**
- * 20. 公園立體綠樹、日式松杉、石燈籠、庭石、灌木與道路街燈批次 InstancedMesh 建構器（極少 Draw Calls 維持 60fps）
+ * 20. 麥塊現實世界公園自然造景與街燈（全體素方塊樹、櫻花點綴、方塊石燈籠、鵝卵石塊、花叢與 L 型街燈）
  */
 export function buildParkSceneryInstancedGroup(scenery, toLocalMeters, dark) {
   const group = new THREE.Group();
@@ -1554,199 +1574,311 @@ export function buildParkSceneryInstancedGroup(scenery, toLocalMeters, dark) {
   } = scenery;
 
   const dummy = new THREE.Object3D();
+  const unitBox = new THREE.BoxGeometry(1, 1, 1);
 
-  // 1. 闊葉公園樹（多層柔和翠綠／橄欖綠／春葉綠，樹冠飽滿立體）
-  if (broadleafTrees.length > 0) {
-    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.44, 3.6, 6);
-    const crownGeo = new THREE.DodecahedronGeometry(3.2, 1);
-    const trunkMat = makeMat(dark ? '#4B3A2C' : '#6E4F38', { roughness: 0.9 });
-    const crownMat = new THREE.MeshStandardMaterial({
-      color: '#FFFFFF',
-      roughness: 0.78,
-      metalness: 0.02,
-      emissive: dark ? new THREE.Color('#0E3622') : new THREE.Color('#000000'),
-      emissiveIntensity: dark ? 0.34 : 0,
+  const barkMat = makeMat('#FFFFFF', { map: getArchitecturalTexture('voxel_oak_bark', { dark }), roughness: 0.9 });
+  const oakLeafMat = new THREE.MeshStandardMaterial({
+    color: '#FFFFFF',
+    map: getArchitecturalTexture('voxel_oak_leaves', { dark }),
+    roughness: 0.82,
+    metalness: 0.02,
+    emissive: dark ? new THREE.Color('#0E351F') : new THREE.Color('#000000'),
+    emissiveIntensity: dark ? 0.34 : 0,
+  });
+  const spruceLeafMat = makeMat('#FFFFFF', {
+    map: getArchitecturalTexture('voxel_spruce_leaves', { dark }),
+    roughness: 0.84,
+    emissive: dark ? '#0A2B1D' : '#000000',
+    emissiveIntensity: dark ? 0.32 : 0,
+  });
+  const sakuraLeafMat = makeMat('#FFFFFF', {
+    map: getArchitecturalTexture('voxel_sakura_leaves', { dark }),
+    roughness: 0.8,
+    emissive: dark ? '#4E2234' : '#000000',
+    emissiveIntensity: dark ? 0.36 : 0,
+  });
+
+  // 0. 麥塊樹底柔和方形陰影板（讓每棵方塊樹扎實踩在草地上）
+  const allTreeCoords = [...broadleafTrees, ...conifers];
+  if (allTreeCoords.length > 0) {
+    const shadowGeo = new THREE.PlaneGeometry(1, 1);
+    shadowGeo.rotateX(-Math.PI / 2);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: '#0C1A12',
+      transparent: true,
+      opacity: dark ? 0.3 : 0.16,
+      depthWrite: false,
     });
-
-    const n = broadleafTrees.length;
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
-    const crowns = new THREE.InstancedMesh(crownGeo, crownMat, n);
-    const palette = dark
-      ? [new THREE.Color('#2F8358'), new THREE.Color('#3C9A69'), new THREE.Color('#276F4B')]
-      : [new THREE.Color('#479E4C'), new THREE.Color('#5DB358'), new THREE.Color('#358242')];
-
-    broadleafTrees.forEach((t, idx) => {
+    const treeShadows = new THREE.InstancedMesh(shadowGeo, shadowMat, allTreeCoords.length);
+    allTreeCoords.forEach((t, idx) => {
       const pos = toLocalMeters(t.lat, t.lng, 0);
       const s = t.scale || 1;
-      dummy.position.set(pos.x, 1.8 * s, pos.z);
-      dummy.scale.set(s, s, s);
-      dummy.rotation.set(0, (idx * 1.13) % (Math.PI * 2), 0);
+      dummy.position.set(pos.x + 0.7, 0.08, pos.z + 0.8);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(5.4 * s, 1, 5.4 * s);
+      dummy.updateMatrix();
+      treeShadows.setMatrixAt(idx, dummy.matrix);
+    });
+    treeShadows.instanceMatrix.needsUpdate = true;
+    group.add(treeShadows);
+  }
+
+  // 1. 麥塊橡木方塊樹（86%）＋ 日式櫻花粉方塊樹點綴（14%）
+  const oakTrees = [];
+  const sakuraTrees = [];
+  broadleafTrees.forEach((t, idx) => {
+    if (idx % 7 === 3) sakuraTrees.push(t);
+    else oakTrees.push(t);
+  });
+
+  const buildCubeLeafTrees = (list, leafMat, useTint = false) => {
+    if (list.length === 0) return;
+    const n = list.length;
+    const trunks = new THREE.InstancedMesh(unitBox, barkMat, n);
+    const lowerCubes = new THREE.InstancedMesh(unitBox, leafMat, n);
+    const upperCubes = new THREE.InstancedMesh(unitBox, leafMat, n);
+    const tints = dark
+      ? [new THREE.Color('#E8FFF2'), new THREE.Color('#D5F5E3'), new THREE.Color('#F2FFF8')]
+      : [new THREE.Color('#FFFFFF'), new THREE.Color('#EBF7D8'), new THREE.Color('#DFF2DF')];
+
+    list.forEach((t, idx) => {
+      const pos = toLocalMeters(t.lat, t.lng, 0);
+      const s = t.scale || 1;
+      const rot = ((idx % 4) * Math.PI) / 2;
+      dummy.rotation.set(0, rot, 0);
+
+      // 方塊橡木樹幹
+      dummy.position.set(pos.x, 1.9 * s, pos.z);
+      dummy.scale.set(1.15 * s, 3.8 * s, 1.15 * s);
       dummy.updateMatrix();
       trunks.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(pos.x, 5.2 * s, pos.z);
-      dummy.scale.set(s * 1.08, s * 0.96, s * 1.08);
+      // 下層寬葉方塊
+      dummy.position.set(pos.x, 4.7 * s, pos.z);
+      dummy.scale.set(5.2 * s, 2.3 * s, 5.2 * s);
       dummy.updateMatrix();
-      crowns.setMatrixAt(idx, dummy.matrix);
-      crowns.setColorAt(idx, palette[(t.tintIdx ?? idx) % palette.length]);
+      lowerCubes.setMatrixAt(idx, dummy.matrix);
+
+      // 上層階梯樹冠方塊
+      dummy.position.set(pos.x, 6.7 * s, pos.z);
+      dummy.scale.set(3.2 * s, 1.8 * s, 3.2 * s);
+      dummy.updateMatrix();
+      upperCubes.setMatrixAt(idx, dummy.matrix);
+
+      if (useTint) {
+        const col = tints[(t.tintIdx ?? idx) % tints.length];
+        lowerCubes.setColorAt(idx, col);
+        upperCubes.setColorAt(idx, col);
+      }
     });
 
-    trunks.instanceMatrix.needsUpdate = true;
-    crowns.instanceMatrix.needsUpdate = true;
-    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-    group.add(trunks, crowns);
-  }
+    [trunks, lowerCubes, upperCubes].forEach((m) => {
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      group.add(m);
+    });
+  };
 
-  // 2. 日式松杉針葉樹（雙層圓錐樹冠：兼六園松林／神社杉木／合掌村山林）
+  buildCubeLeafTrees(oakTrees, oakLeafMat, true);
+  buildCubeLeafTrees(sakuraTrees, sakuraLeafMat, false);
+
+  // 2. 麥塊松杉針葉方塊樹（經典三層階梯金字塔針葉方塊＋頂尖一小方塊）
   if (conifers.length > 0) {
-    const trunkGeo = new THREE.CylinderGeometry(0.26, 0.42, 3.8, 6);
-    const lowerGeo = new THREE.ConeGeometry(2.65, 5.6, 7);
-    const upperGeo = new THREE.ConeGeometry(1.9, 4.5, 7);
-    const trunkMat = makeMat(dark ? '#463529' : '#634631', { roughness: 0.9 });
-    const pineMat = makeMat(dark ? '#1F6847' : '#2A6F45', {
-      roughness: 0.82,
-      emissive: dark ? '#0B2D1E' : '#000000',
-      emissiveIntensity: dark ? 0.32 : 0,
-    });
-
     const n = conifers.length;
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
-    const lowers = new THREE.InstancedMesh(lowerGeo, pineMat, n);
-    const uppers = new THREE.InstancedMesh(upperGeo, pineMat, n);
+    const trunks = new THREE.InstancedMesh(unitBox, barkMat, n);
+    const tier1 = new THREE.InstancedMesh(unitBox, spruceLeafMat, n);
+    const tier2 = new THREE.InstancedMesh(unitBox, spruceLeafMat, n);
+    const tier3 = new THREE.InstancedMesh(unitBox, spruceLeafMat, n);
 
     conifers.forEach((t, idx) => {
       const pos = toLocalMeters(t.lat, t.lng, 0);
       const s = t.scale || 1;
-      dummy.rotation.set(0, (idx * 0.9) % (Math.PI * 2), 0);
+      dummy.rotation.set(0, ((idx % 4) * Math.PI) / 2, 0);
 
       dummy.position.set(pos.x, 1.9 * s, pos.z);
-      dummy.scale.set(s, s, s);
+      dummy.scale.set(1.05 * s, 3.8 * s, 1.05 * s);
       dummy.updateMatrix();
       trunks.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(pos.x, 5.1 * s, pos.z);
+      dummy.position.set(pos.x, 4.4 * s, pos.z);
+      dummy.scale.set(4.8 * s, 1.9 * s, 4.8 * s);
       dummy.updateMatrix();
-      lowers.setMatrixAt(idx, dummy.matrix);
+      tier1.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(pos.x, 7.8 * s, pos.z);
+      dummy.position.set(pos.x, 6.3 * s, pos.z);
+      dummy.scale.set(3.3 * s, 1.9 * s, 3.3 * s);
       dummy.updateMatrix();
-      uppers.setMatrixAt(idx, dummy.matrix);
+      tier2.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(pos.x, 8.1 * s, pos.z);
+      dummy.scale.set(1.8 * s, 1.8 * s, 1.8 * s);
+      dummy.updateMatrix();
+      tier3.setMatrixAt(idx, dummy.matrix);
     });
 
-    trunks.instanceMatrix.needsUpdate = true;
-    lowers.instanceMatrix.needsUpdate = true;
-    uppers.instanceMatrix.needsUpdate = true;
-    group.add(trunks, lowers, uppers);
+    [trunks, tier1, tier2, tier3].forEach((m) => {
+      m.instanceMatrix.needsUpdate = true;
+      group.add(m);
+    });
   }
 
-  // 3. 日式庭園石燈籠（夜間自動點亮暖橘燈火）
+  // 3. 麥塊日式石燈籠（疊塊石磚柱＋螢光燈芯方塊＋階梯石帽）
   if (lanterns.length > 0) {
-    const stoneMat = makeMat(dark ? '#89929E' : '#B5B0A4', { roughness: 0.86 });
-    const glowMat = makeMat('#FFE2A6', {
-      emissive: '#FFAE42',
-      emissiveIntensity: dark ? 1.75 : 0.22,
-      roughness: 0.25,
+    const stoneMat = makeMat('#FFFFFF', { map: getArchitecturalTexture('ishigaki', { dark }), roughness: 0.88 });
+    const glowMat = makeMat('#FFE7AA', {
+      emissive: '#FFAE38',
+      emissiveIntensity: dark ? 1.85 : 0.25,
+      roughness: 0.22,
     });
-    const postGeo = new THREE.CylinderGeometry(0.28, 0.42, 2.3, 6);
-    const boxGeo = new THREE.BoxGeometry(0.72, 0.72, 0.72);
-    const capGeo = new THREE.ConeGeometry(0.88, 0.62, 6);
 
     const n = lanterns.length;
-    const posts = new THREE.InstancedMesh(postGeo, stoneMat, n);
-    const boxes = new THREE.InstancedMesh(boxGeo, glowMat, n);
-    const caps = new THREE.InstancedMesh(capGeo, stoneMat, n);
+    const posts = new THREE.InstancedMesh(unitBox, stoneMat, n);
+    const boxes = new THREE.InstancedMesh(unitBox, glowMat, n);
+    const caps = new THREE.InstancedMesh(unitBox, stoneMat, n);
 
     lanterns.forEach((l, idx) => {
       const pos = toLocalMeters(l.lat, l.lng, 0);
       const s = l.scale || 1;
       dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(s, s, s);
 
-      dummy.position.set(pos.x, 1.15 * s, pos.z);
+      dummy.position.set(pos.x, 1.05 * s, pos.z);
+      dummy.scale.set(0.65 * s, 2.1 * s, 0.65 * s);
       dummy.updateMatrix();
       posts.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(pos.x, 2.6 * s, pos.z);
+      dummy.position.set(pos.x, 2.55 * s, pos.z);
+      dummy.scale.set(0.9 * s, 0.9 * s, 0.9 * s);
       dummy.updateMatrix();
       boxes.setMatrixAt(idx, dummy.matrix);
 
       dummy.position.set(pos.x, 3.22 * s, pos.z);
+      dummy.scale.set(1.45 * s, 0.45 * s, 1.45 * s);
       dummy.updateMatrix();
       caps.setMatrixAt(idx, dummy.matrix);
     });
 
-    posts.instanceMatrix.needsUpdate = true;
-    boxes.instanceMatrix.needsUpdate = true;
-    caps.instanceMatrix.needsUpdate = true;
-    group.add(posts, boxes, caps);
+    [posts, boxes, caps].forEach((m) => {
+      m.instanceMatrix.needsUpdate = true;
+      group.add(m);
+    });
   }
 
-  // 4. 庭園景石（庭石造景）
+  // 4. 麥塊鵝卵石庭石（兩層交錯方塊石堆）
   if (rocks.length > 0) {
-    const rockGeo = new THREE.DodecahedronGeometry(1.35, 0);
-    const rockMat = makeMat(dark ? '#6E7784' : '#949699', { roughness: 0.94 });
-    const mesh = new THREE.InstancedMesh(rockGeo, rockMat, rocks.length);
+    const rockMat = makeMat('#FFFFFF', { map: getArchitecturalTexture('ishigaki', { dark }), roughness: 0.92 });
+    const n = rocks.length;
+    const lowerRocks = new THREE.InstancedMesh(unitBox, rockMat, n);
+    const upperRocks = new THREE.InstancedMesh(unitBox, rockMat, n);
+
     rocks.forEach((r, idx) => {
       const pos = toLocalMeters(r.lat, r.lng, 0);
       const s = r.scale || 1;
-      dummy.position.set(pos.x, 0.65 * s, pos.z);
-      dummy.rotation.set(0.15, r.rot || 0, 0.1);
-      dummy.scale.set(s * 1.3, s * 0.75, s * 1.05);
+      const rot = ((idx % 4) * Math.PI) / 2;
+      dummy.rotation.set(0, rot, 0);
+
+      dummy.position.set(pos.x, 0.55 * s, pos.z);
+      dummy.scale.set(2.3 * s, 1.1 * s, 1.9 * s);
       dummy.updateMatrix();
-      mesh.setMatrixAt(idx, dummy.matrix);
+      lowerRocks.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(pos.x + 0.25 * s, 1.35 * s, pos.z - 0.15 * s);
+      dummy.scale.set(1.3 * s, 0.85 * s, 1.2 * s);
+      dummy.updateMatrix();
+      upperRocks.setMatrixAt(idx, dummy.matrix);
     });
-    mesh.instanceMatrix.needsUpdate = true;
-    group.add(mesh);
+    [lowerRocks, upperRocks].forEach((m) => {
+      m.instanceMatrix.needsUpdate = true;
+      group.add(m);
+    });
   }
 
-  // 5. 修剪玉造り灌木叢
+  // 5. 麥塊方塊灌木叢 ＋ 彩色像素小花點綴
   if (shrubs.length > 0) {
-    const shrubGeo = new THREE.SphereGeometry(1.7, 8, 6);
-    const shrubMat = makeMat(dark ? '#2B7A50' : '#4FA34E', { roughness: 0.85 });
-    const mesh = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubs.length);
+    const n = shrubs.length;
+    const bushMesh = new THREE.InstancedMesh(unitBox, oakLeafMat, n);
+    const flowerMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.5,
+      emissive: dark ? new THREE.Color('#2E2228') : new THREE.Color('#000000'),
+      emissiveIntensity: dark ? 0.35 : 0,
+    });
+    const flowerMesh = new THREE.InstancedMesh(unitBox, flowerMat, n);
+    const flowerColors = [
+      new THREE.Color('#F97373'),
+      new THREE.Color('#FACC48'),
+      new THREE.Color('#FFF8EC'),
+      new THREE.Color('#F7A8C4'),
+    ];
+
     shrubs.forEach((sh, idx) => {
       const pos = toLocalMeters(sh.lat, sh.lng, 0);
       const s = sh.scale || 1;
-      dummy.position.set(pos.x, 0.9 * s, pos.z);
-      dummy.rotation.set(0, idx * 0.5, 0);
-      dummy.scale.set(s * 1.25, s * 0.68, s * 1.1);
+      dummy.rotation.set(0, 0, 0);
+
+      dummy.position.set(pos.x, 0.75 * s, pos.z);
+      dummy.scale.set(2.4 * s, 1.5 * s, 2.2 * s);
       dummy.updateMatrix();
-      mesh.setMatrixAt(idx, dummy.matrix);
+      bushMesh.setMatrixAt(idx, dummy.matrix);
+
+      // 頂部小像素花朵方塊
+      dummy.position.set(pos.x + 0.35 * s, 1.7 * s, pos.z - 0.2 * s);
+      dummy.scale.set(0.55 * s, 0.55 * s, 0.55 * s);
+      dummy.updateMatrix();
+      flowerMesh.setMatrixAt(idx, dummy.matrix);
+      flowerMesh.setColorAt(idx, flowerColors[idx % flowerColors.length]);
     });
-    mesh.instanceMatrix.needsUpdate = true;
-    group.add(mesh);
+
+    bushMesh.instanceMatrix.needsUpdate = true;
+    flowerMesh.instanceMatrix.needsUpdate = true;
+    if (flowerMesh.instanceColor) flowerMesh.instanceColor.needsUpdate = true;
+    group.add(bushMesh, flowerMesh);
   }
 
-  // 6. 主要馬路街燈（夜間點亮溫馨街景路燈）
+  // 6. 麥塊 L 型深鐵路燈 ＋ 懸掛發光螢光石方塊
   if (streetlamps.length > 0) {
-    const poleGeo = new THREE.CylinderGeometry(0.1, 0.14, 5.4, 5);
-    const bulbGeo = new THREE.SphereGeometry(0.32, 6, 6);
-    const poleMat = makeMat(dark ? '#5D6878' : '#6A727C', { roughness: 0.5, metalness: 0.45 });
-    const bulbMat = makeMat('#FFF0C8', {
-      emissive: '#FFC766',
-      emissiveIntensity: dark ? 1.8 : 0.1,
+    const poleMat = makeMat(dark ? '#495464' : '#586270', { roughness: 0.5, metalness: 0.4 });
+    const bulbMat = makeMat('#FFF2C6', {
+      emissive: '#FFC557',
+      emissiveIntensity: dark ? 1.9 : 0.16,
       roughness: 0.2,
     });
     const n = streetlamps.length;
-    const poles = new THREE.InstancedMesh(poleGeo, poleMat, n);
-    const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, n);
+    const poles = new THREE.InstancedMesh(unitBox, poleMat, n);
+    const arms = new THREE.InstancedMesh(unitBox, poleMat, n);
+    const bulbs = new THREE.InstancedMesh(unitBox, bulbMat, n);
 
     streetlamps.forEach((sl, idx) => {
       const pos = toLocalMeters(sl.lat, sl.lng, 0);
-      dummy.rotation.set(0, sl.yaw || 0, 0);
-      dummy.scale.set(1, 1, 1);
+      const yaw = sl.yaw || 0;
+      dummy.rotation.set(0, yaw, 0);
 
-      dummy.position.set(pos.x, 2.7, pos.z);
+      // 直立鐵柱
+      dummy.position.set(pos.x, 3.0, pos.z);
+      dummy.scale.set(0.36, 6.0, 0.36);
       dummy.updateMatrix();
       poles.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(pos.x, 5.55, pos.z);
+      // 橫向燈臂
+      const ax = Math.cos(yaw) * 0.65;
+      const az = -Math.sin(yaw) * 0.65;
+      dummy.position.set(pos.x + ax, 5.85, pos.z + az);
+      dummy.scale.set(1.5, 0.32, 0.32);
+      dummy.updateMatrix();
+      arms.setMatrixAt(idx, dummy.matrix);
+
+      // 懸掛螢光燈方塊
+      const bx = Math.cos(yaw) * 1.15;
+      const bz = -Math.sin(yaw) * 1.15;
+      dummy.position.set(pos.x + bx, 5.38, pos.z + bz);
+      dummy.scale.set(0.68, 0.68, 0.68);
       dummy.updateMatrix();
       bulbs.setMatrixAt(idx, dummy.matrix);
     });
-    poles.instanceMatrix.needsUpdate = true;
-    bulbs.instanceMatrix.needsUpdate = true;
-    group.add(poles, bulbs);
+
+    [poles, arms, bulbs].forEach((m) => {
+      m.instanceMatrix.needsUpdate = true;
+      group.add(m);
+    });
   }
 
   return group;

@@ -140,16 +140,18 @@ test('buildSemantic3DStyle enforces green parks, blue water, OSM building colour
   const waterLayer = dayStyle.layers.find((l) => l.id === 'water');
   const b3dLayer = dayStyle.layers.find((l) => l.id === 'building-3d');
 
-  assert.equal(parkLayer.paint['fill-color'], '#88C97B');
-  assert.equal(waterLayer.paint['fill-color'], '#4EA8EB');
+  assert.equal(parkLayer.paint['fill-color'], '#74C757');
+  assert.equal(waterLayer.paint['fill-color'], '#3A9DE8');
+  assert.ok(dayStyle.sky && dayStyle.sky['sky-color'], '應包含 MapLibre v6 天空穹頂配色');
   assert.ok(b3dLayer, '應自動補齊 building-3d 立體擠出圖層');
   assert.deepEqual(b3dLayer.paint['fill-extrusion-color'][0], 'coalesce');
   assert.deepEqual(b3dLayer.paint['fill-extrusion-color'][1], ['get', 'colour']);
   assert.ok(JSON.stringify(b3dLayer.filter).includes('9001'));
 
   const nightStyle = buildSemantic3DStyle(mockLibertyStyle, { dark: true });
-  assert.equal(nightStyle.layers.find((l) => l.id === 'park').paint['fill-color'], '#1E6346');
-  assert.equal(nightStyle.layers.find((l) => l.id === 'water').paint['fill-color'], '#154E8A');
+  assert.equal(nightStyle.layers.find((l) => l.id === 'park').paint['fill-color'], '#1E6141');
+  assert.equal(nightStyle.layers.find((l) => l.id === 'water').paint['fill-color'], '#165291');
+  assert.ok(nightStyle.sky && nightStyle.sky['sky-color'], '夜間模式應包含深藍夜空穹頂');
 
   const offline = createOfflineFallback3DStyle({ dark: true });
   assert.equal(offline.version, 8);
@@ -341,6 +343,8 @@ test('scenery3d places roadside streetlamps and auto-generates semantic kits for
   assert.equal(autoPois[1].kind, 'garden_pavilion');
 });
 
+import { classifyVoxelBuildingStyle } from '../src/map/map3d/voxelCity3d.js';
+
 test('buildSemantic3DStyle styles paved asphalt roads and removes white dashes from park footpaths', () => {
   const mockStyle = {
     version: 8,
@@ -359,7 +363,14 @@ test('buildSemantic3DStyle styles paved asphalt roads and removes white dashes f
   const day = buildSemantic3DStyle(mockStyle, { dark: false });
   const primary = day.layers.find((l) => l.id === 'road_primary');
   const footpath = day.layers.find((l) => l.id === 'road_path_pedestrian');
-  assert.equal(primary.paint['line-color'], '#7A8390');
-  assert.equal(footpath.paint['line-color'], '#E2D6BE');
+  assert.equal(primary.paint['line-color'], '#606975');
+  assert.equal(footpath.paint['line-color'], '#D6C39E');
   assert.equal(footpath.paint['line-dasharray'], undefined, '公園步道不應殘留雜亂白虛線');
+});
+
+test('classifyVoxelBuildingStyle picks realistic architectural facade palettes', () => {
+  assert.equal(classifyVoxelBuildingStyle({ colour: 'red brick', height: 10, lat: 36.56, lng: 136.66 }), 'brick');
+  assert.equal(classifyVoxelBuildingStyle({ colour: 'slate blue', height: 18, lat: 36.56, lng: 136.66 }), 'slate');
+  const lowStyle = classifyVoxelBuildingStyle({ height: 7, widthMeters: 9, lat: 36.561, lng: 136.662 });
+  assert.ok(['wood', 'cream', 'brick', 'slate'].includes(lowStyle));
 });

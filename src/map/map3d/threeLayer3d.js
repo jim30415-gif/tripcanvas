@@ -5,6 +5,7 @@ import {
   buildSemanticFeatureMesh,
   buildTreesInstancedGroup,
 } from './builders3d.js';
+import { buildVoxelCityBuildingsGroup } from './voxelCity3d.js';
 
 /**
  * 計算空中 3D 弧線的幾何規格（純函式，方便單元測試與精確計算航線頂點高度與方向切線）
@@ -131,10 +132,12 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
   let isDark = Boolean(dark);
   let landmarksGroup = null;
   let historicRoofsGroup = null;
+  let voxelCityGroup = null;
   let sceneryGroup = null;
   let arcsGroup = null;
   let currentFeatures = [];
   let currentHistoricFootprints = [];
+  let currentVoxelBuildings = [];
   let currentSceneryData = null;
   let currentRouteSegments = [];
   let animatedArcItems = [];
@@ -155,15 +158,22 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       hemiLight.intensity = 0.6;
     } else {
       ambientLight.color.set('#FFF9F0');
-      ambientLight.intensity = 0.8;
-      dirLight.color.set('#FFF3DE');
-      dirLight.intensity = 1.12;
-      fillLight.color.set('#C6DFFA');
-      fillLight.intensity = 0.32;
-      hemiLight.color.set('#D2E8FF');
-      hemiLight.groundColor.set('#7C6F5C');
-      hemiLight.intensity = 0.55;
+      ambientLight.intensity = 0.85;
+      dirLight.color.set('#FFF5E0');
+      dirLight.intensity = 1.22;
+      fillLight.color.set('#C6E2FF');
+      fillLight.intensity = 0.36;
+      hemiLight.color.set('#D6ECFF');
+      hemiLight.groundColor.set('#7C705C');
+      hemiLight.intensity = 0.58;
     }
+  }
+
+  function disableFrustumCulling(root) {
+    if (!root) return;
+    root.traverse((obj) => {
+      obj.frustumCulled = false;
+    });
   }
 
   function rebuildLandmarks() {
@@ -192,6 +202,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       landmarksGroup.add(buildTreesInstancedGroup(trees, toLocalMeters, isDark));
     }
 
+    disableFrustumCulling(landmarksGroup);
     scene.add(landmarksGroup);
     map?.triggerRepaint?.();
   }
@@ -212,7 +223,23 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       }
     }
 
+    disableFrustumCulling(historicRoofsGroup);
     scene.add(historicRoofsGroup);
+    map?.triggerRepaint?.();
+  }
+
+  function rebuildVoxelBuildings() {
+    if (!scene) return;
+    if (voxelCityGroup) {
+      scene.remove(voxelCityGroup);
+      disposeObject3D(voxelCityGroup);
+      voxelCityGroup = null;
+    }
+    if (currentVoxelBuildings.length > 0) {
+      voxelCityGroup = buildVoxelCityBuildingsGroup(currentVoxelBuildings, toLocalMeters, isDark);
+      disableFrustumCulling(voxelCityGroup);
+      scene.add(voxelCityGroup);
+    }
     map?.triggerRepaint?.();
   }
 
@@ -225,6 +252,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
     }
     if (currentSceneryData) {
       sceneryGroup = buildParkSceneryInstancedGroup(currentSceneryData, toLocalMeters, isDark);
+      disableFrustumCulling(sceneryGroup);
       scene.add(sceneryGroup);
     }
     map?.triggerRepaint?.();
@@ -362,6 +390,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       });
     }
 
+    disableFrustumCulling(arcsGroup);
     scene.add(arcsGroup);
     map?.triggerRepaint?.();
   }
@@ -453,6 +482,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
 
       rebuildLandmarks();
       rebuildHistoricRoofs();
+      rebuildVoxelBuildings();
       rebuildScenery();
       rebuildRouteArcs();
       scheduleNextAnimFrame();
@@ -483,7 +513,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
     onRemove() {
       isDisposed = true;
       stopAnimLoop();
-      [landmarksGroup, historicRoofsGroup, sceneryGroup, arcsGroup].forEach((g) => {
+      [landmarksGroup, historicRoofsGroup, voxelCityGroup, sceneryGroup, arcsGroup].forEach((g) => {
         if (g) {
           scene?.remove(g);
           disposeObject3D(g);
@@ -491,6 +521,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       });
       landmarksGroup = null;
       historicRoofsGroup = null;
+      voxelCityGroup = null;
       sceneryGroup = null;
       arcsGroup = null;
       animatedArcItems = [];
@@ -506,10 +537,11 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
     setOrigin(lng, lat) {
       if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
       const distDeg = Math.hypot(lng - originLng, lat - originLat);
-      if (distDeg < 0.16) return;
+      if (distDeg < 0.02) return;
       rebuildOrigin(lng, lat);
       rebuildLandmarks();
       rebuildHistoricRoofs();
+      rebuildVoxelBuildings();
       rebuildScenery();
       rebuildRouteArcs();
       scheduleNextAnimFrame();
@@ -519,6 +551,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       applyLightingTheme();
       rebuildLandmarks();
       rebuildHistoricRoofs();
+      rebuildVoxelBuildings();
       rebuildScenery();
       rebuildRouteArcs();
       scheduleNextAnimFrame();
@@ -530,6 +563,10 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
     setHistoricRoofFootprints(footprints) {
       currentHistoricFootprints = Array.isArray(footprints) ? footprints : [];
       rebuildHistoricRoofs();
+    },
+    setVoxelBuildings(buildings) {
+      currentVoxelBuildings = Array.isArray(buildings) ? buildings : [];
+      rebuildVoxelBuildings();
     },
     setSceneryData(data) {
       currentSceneryData = data || null;
@@ -543,7 +580,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
     dispose() {
       isDisposed = true;
       stopAnimLoop();
-      [landmarksGroup, historicRoofsGroup, sceneryGroup, arcsGroup].forEach((g) => {
+      [landmarksGroup, historicRoofsGroup, voxelCityGroup, sceneryGroup, arcsGroup].forEach((g) => {
         if (g && scene) {
           scene.remove(g);
           disposeObject3D(g);
@@ -551,6 +588,7 @@ export function createTrip3DCustomLayer({ maplibregl, initialCenter = [139.767, 
       });
       landmarksGroup = null;
       historicRoofsGroup = null;
+      voxelCityGroup = null;
       sceneryGroup = null;
       arcsGroup = null;
       animatedArcItems = [];
